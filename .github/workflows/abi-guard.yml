@@ -6,7 +6,7 @@ name: ABI Guard
 # major bump, after a >=2-minor deprecation window).
 on:
   pull_request:
-    branches: [main, develop]
+    branches: [main, development]
   push:
     branches: [main]
 
