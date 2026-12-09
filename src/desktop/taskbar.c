@@ -96,6 +96,63 @@ static int tb_tray_net_state(struct taskbar *tb) {
   return 0;
 }
 
+static int tb_tray_parse_battery(const char *text, int *out_pct,
+                                 char *out_flag, char *out_label,
+                                 size_t label_max) {
+  const char *p = NULL;
+  int pct = -1;
+  char flag = '\0';
+  size_t li = 0u;
+  if (!text || !text[0]) return 0;
+  if (tb_has_prefix(text, "bat:")) {
+    p = text + 4;
+  } else {
+    for (size_t i = 0u; text[i]; ++i) {
+      if (text[i] == '|' && tb_has_prefix(text + i + 1u, "bat:")) {
+        p = text + i + 5u;
+        break;
+      }
+    }
+  }
+  if (!p) return 0;
+  if (p[0] >= '0' && p[0] <= '9') {
+    int val = 0;
+    while (p[0] >= '0' && p[0] <= '9') {
+      val = val * 10 + (p[0] - '0');
+      if (li + 1u < label_max) out_label[li++] = p[0];
+      ++p;
+    }
+    if (val > 100) val = 100;
+    pct = val;
+  } else if (p[0] == '-' && p[1] == '-') {
+    if (li + 2u < label_max) {
+      out_label[li++] = '-';
+      out_label[li++] = '-';
+    }
+    p += 2;
+  } else {
+    return 0;
+  }
+  if (p[0] == '%') {
+    if (li + 1u < label_max) out_label[li++] = '%';
+    ++p;
+  }
+  if (p[0] == '+' || p[0] == '=' || p[0] == '!') {
+    flag = p[0];
+    if (li + 1u < label_max) out_label[li++] = flag;
+  }
+  if (out_label && label_max > 0u) out_label[li] = '\0';
+  if (out_pct) *out_pct = pct;
+  if (out_flag) *out_flag = flag;
+  return 1;
+}
+
+static uint32_t tb_battery_pill_width(const struct font *f, const char *label) {
+  uint32_t lw = f ? font_string_width(f, label) : 24u;
+  uint32_t w = 28u + lw + 6u;
+  return (w < 48u) ? 48u : w;
+}
+
 void tb_fill_rect(struct gui_surface *s, int32_t x, int32_t y,
                   uint32_t w, uint32_t h, uint32_t color) {
   for (uint32_t r = 0; r < h; r++) {
@@ -159,10 +216,20 @@ static int32_t tb_clock_x(struct taskbar *tb, const struct font *f,
 }
 
 static uint32_t tb_tray_width(struct taskbar *tb, const struct font *f) {
+  char bat_label[16];
+  int has_bat;
+  int net_state;
   uint32_t tw = 0;
   if (!tb || !tb->tray_text[0]) return 0;
-  if (tb_tray_net_state(tb) != 0) return 34u;
+  net_state = tb_tray_net_state(tb);
+  has_bat = tb_tray_parse_battery(tb->tray_text, NULL, NULL, bat_label,
+                                  sizeof(bat_label));
+  if (net_state != 0 && !has_bat) return 34u;
   if (!f) return 0;
+  if (has_bat) {
+    uint32_t bw = tb_battery_pill_width(f, bat_label);
+    return net_state != 0 ? (bw + 6u + 34u) : bw;
+  }
   tw = font_string_width(f, tb->tray_text) + 12u;
   return (tw < 44u) ? 44u : tw;
 }
@@ -466,6 +533,36 @@ static void tb_draw_net_tray(struct gui_surface *s, int32_t x, int32_t y,
   }
 }
 
+static void tb_draw_battery_tray(struct gui_surface *s, const struct font *f,
+                                 int32_t x, int32_t y, uint32_t w,
+                                 int pct, char flag, const char *label,
+                                 uint32_t fg) {
+  const struct gui_theme_palette *theme = compositor_theme();
+  uint32_t fill_col = theme->accent;
+  uint32_t fill_w = 0u;
+  if (!s || w < 32u) return;
+  if (flag == '!' || (pct >= 0 && pct <= 10)) fill_col = 0x00CC3333;
+  else if (pct >= 0 && pct < 25) fill_col = 0x00D99B26;
+  else if (flag == '+') fill_col = 0x003AA66B;
+
+  tb_fill_rect(s, x, y, w, TASKBAR_HEIGHT - 8, theme->window_border);
+  tb_fill_rect(s, x + 1, y + 1, w - 2u, TASKBAR_HEIGHT - 10, theme->taskbar_bg);
+
+  /* Battery chassis (16x10) + positive terminal (2x4) */
+  tb_fill_rect(s, x + 6, y + 7, 16u, 10u, theme->text_muted);
+  tb_fill_rect(s, x + 7, y + 8, 14u, 8u, theme->taskbar_bg);
+  tb_fill_rect(s, x + 22, y + 10, 2u, 4u, theme->text_muted);
+  if (pct > 0) {
+    fill_w = ((uint32_t)pct * 12u + 50u) / 100u;
+    if (fill_w == 0u) fill_w = 1u;
+    if (fill_w > 12u) fill_w = 12u;
+    tb_fill_rect(s, x + 8, y + 9, fill_w, 6u, fill_col);
+  }
+  if (f && label && label[0] && w > 30u) {
+    tb_draw_fit(s, f, x + 27, y + 4, w - 30u, label, fg);
+  }
+}
+
 void taskbar_paint(struct taskbar *tb) {
   const struct gui_theme_palette *theme = compositor_theme();
   const struct font *f = font_default();
@@ -531,12 +628,26 @@ void taskbar_paint(struct taskbar *tb) {
     uint32_t tray_w = tb_tray_width(tb, f);
     int32_t tx = tb_tray_x(tb, f, s->width);
     int state = tb_tray_net_state(tb);
+    char bat_label[16];
+    int bat_pct = -1;
+    char bat_flag = '\0';
+    int has_bat = tb_tray_parse_battery(tb->tray_text, &bat_pct, &bat_flag,
+                                        bat_label, sizeof(bat_label));
     if (tray_w > 12u && tx < (int32_t)s->width) {
       if (tx < 0) tx = 0;
       if ((uint32_t)tx + tray_w > s->width)
         tray_w = s->width - (uint32_t)tx;
       if (tray_w > 12u) {
-        if (state) {
+        if (has_bat) {
+          uint32_t bat_w = tb_battery_pill_width(f, bat_label);
+          if (bat_w > tray_w) bat_w = tray_w;
+          tb_draw_battery_tray(s, f, tx, 4, bat_w, bat_pct, bat_flag,
+                               bat_label, tb->fg_color);
+          if (state && tray_w >= bat_w + 6u + 24u) {
+            tb_draw_net_tray(s, tx + (int32_t)bat_w + 6, 4,
+                             tray_w - bat_w - 6u, state);
+          }
+        } else if (state) {
           tb_draw_net_tray(s, tx, 4, tray_w, state);
         } else {
           tb_fill_rect(s, tx, 4, tray_w, TASKBAR_HEIGHT - 8,

@@ -10,6 +10,7 @@
 #include "drivers/input/mouse.h"
 #include "drivers/input/keyboard_layout.h"
 #include "drivers/rtc/rtc.h"
+#include "drivers/acpi/acpi_power_devices.h"
 #include "util/kstring.h"
 #include "memory/kmem.h"
 #include "apps/calculator.h"
@@ -131,13 +132,20 @@ static void desktop_terminal_on_close(struct gui_window *win) {
 
 static int desktop_update_tray(struct desktop_session *ds) {
   char tray[TASKBAR_TRAY_TEXT_MAX];
+  char badge[24];
   struct net_stack_status ns;
+  struct acpi_power_telemetry power;
   if (!ds) return 0;
   if (net_stack_status(&ns) == 0) {
     kstrcpy(tray, sizeof(tray), ns.ready ? "net-on" :
             (ns.runtime_supported ? "net-wait" : "net-off"));
   } else {
     kstrcpy(tray, sizeof(tray), "net-off");
+  }
+  if (acpi_power_telemetry_snapshot(&power) == 0 &&
+      acpi_power_format_tray_badge(&power, badge, sizeof(badge)) > 0) {
+    kbuf_append(tray, sizeof(tray), "|");
+    kbuf_append(tray, sizeof(tray), badge);
   }
   return taskbar_update_tray(&ds->taskbar, tray);
 }

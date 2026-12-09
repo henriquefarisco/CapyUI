@@ -6,12 +6,14 @@
 #include "drivers/input/keyboard_layout.h"
 #include "drivers/timer/pit.h"
 #include "drivers/acpi/acpi.h"
+#include "fs/block.h"
 #include "fs/buffer.h"
 #include "fs/vfs.h"
 #include "auth/session.h"
 #include "arch/x86_64/kernel_shell_dispatch.h"
 #include "arch/x86_64/kernel_runtime_control.h"
 #include "arch/x86_64/interrupts.h"
+#include "arch/x86_64/platform_timer.h"
 #include "kernel/scheduler.h"
 #include "kernel/task.h"
 #include "net/stack.h"
@@ -24,18 +26,51 @@
 #include <stddef.h>
 
 static struct task *g_desktop_task = (struct task *)0;
+static struct desktop_session g_desktop;
+static uint64_t g_last_cursor_yield_tick = 0;
+
+static void desktop_pump_foreground_cursor(void) {
+  struct mouse_state ms;
+  uint64_t now = pit_ticks();
+  if (now == g_last_cursor_yield_tick) return;
+  g_last_cursor_yield_tick = now;
+  mouse_ps2_poll();
+  mouse_get_state(&ms);
+  if (!g_desktop.cursor_valid || ms.x != g_desktop.cursor_x ||
+      ms.y != g_desktop.cursor_y) {
+    compositor_render_cursor(ms.x, ms.y);
+    g_desktop.cursor_x = ms.x;
+    g_desktop.cursor_y = ms.y;
+    g_desktop.cursor_valid = 1;
+  }
+}
 
 static void desktop_net_yield(void) {
-  struct mouse_state ms;
   /* Network operations may run on the CapyAI worker. Only the foreground
    * desktop task is allowed to touch the compositor; workers yield back and
    * let the next normal frame refresh the cursor. */
   if (task_current() != g_desktop_task) {
-    task_yield();
+    if (scheduler_running() && task_current() &&
+        !scheduler_preempt_disabled()) {
+      task_yield();
+    }
     return;
   }
-  mouse_get_state(&ms);
-  compositor_render_cursor(ms.x, ms.y);
+  desktop_pump_foreground_cursor();
+}
+
+static void desktop_io_yield(void) {
+  if (task_current() != g_desktop_task) {
+    if (scheduler_running() && task_current() &&
+        !scheduler_preempt_disabled()) {
+      task_yield();
+    }
+    return;
+  }
+  desktop_pump_foreground_cursor();
+  if (scheduler_running() && !scheduler_preempt_disabled()) {
+    task_yield();
+  }
 }
 
 static void desktop_present_initial_frame(struct desktop_session *ds) {
@@ -50,7 +85,6 @@ static void desktop_present_initial_frame(struct desktop_session *ds) {
   ds->cursor_y = ms.y;
 }
 
-static struct desktop_session g_desktop;
 static int g_desktop_active = 0;
 static struct shell_context *g_desktop_shell_ctx = NULL;
 static volatile int g_desktop_shell_dispatch_busy = 0;
@@ -165,6 +199,14 @@ struct session_context *kernel_desktop_shell_session(void) {
   return shell_context_session(g_desktop_shell_ctx);
 }
 
+static int desktop_path_within_home(const char *path, const char *home) {
+  size_t i = 0u;
+  if (!path || !home || home[0] != '/' || home[1] == '\0') return 0;
+  while (home[i] && path[i] == home[i]) ++i;
+  if (home[i] != '\0') return 0;
+  return path[i] == '\0' || path[i] == '/';
+}
+
 int kernel_desktop_shell_snapshot(struct shell_context *out_ctx,
                                   struct session_context *out_session) {
   struct session_context *source;
@@ -172,6 +214,13 @@ int kernel_desktop_shell_snapshot(struct shell_context *out_ctx,
   source = shell_context_session(g_desktop_shell_ctx);
   if (!source) return -1;
   *out_session = *source;
+  if (out_session->user.home[0] == '/' && out_session->user.home[1] != '\0' &&
+      !desktop_path_within_home(out_session->cwd, out_session->user.home)) {
+    size_t i = 0u;
+    for (; out_session->user.home[i] && i + 1u < sizeof(out_session->cwd); ++i)
+      out_session->cwd[i] = out_session->user.home[i];
+    out_session->cwd[i] = '\0';
+  }
   /* The worker only needs the authorization principal, cwd and preferences.
    * Never retain password-verifier material in the service-owned snapshot. */
   for (size_t i = 0u; i < sizeof(out_session->user.salt); ++i)
@@ -364,6 +413,8 @@ int desktop_runtime_start(struct shell_context *ctx) {
   struct session_context *previous_session = session_active();
   uint64_t entry_flags;
   int audio_runtime_ready;
+  int timer_ready;
+  enum task_priority saved_priority = TASK_PRIORITY_NORMAL;
   __asm__ volatile("pushfq; popq %0" : "=r"(entry_flags));
   if (g_desktop_active) { fbcon_print("Desktop already running.\n"); return 0; }
   uint32_t *fb = kernel_desktop_get_fb();
@@ -392,15 +443,19 @@ int desktop_runtime_start(struct shell_context *ctx) {
     session_set_active(previous_session);
     return -1;
   }
+  saved_priority = g_desktop_task->priority;
+  g_desktop_task->priority = TASK_PRIORITY_HIGH;
   if (ctx && shell_context_session(ctx)) {
     session_set_active(shell_context_session(ctx));
   }
   audio_runtime_ready = audio_service_start_worker() == 0;
   if (!audio_runtime_ready)
     fbcon_print("Audio disabled: native timer/worker unavailable.\n");
-  (void)capyai_chat_runtime_init();
+  timer_ready = audio_runtime_ready || (x64_platform_timer_start_scheduler() == 0);
+  /* CapyAI worker/model runtime stays uninitialized until the user opens CapyAI. */
   compositor_set_service_hook(audio_service_poll);
   net_stack_set_yield_hook(desktop_net_yield);
+  block_device_set_yield_hook(desktop_io_yield);
   scheduler_preempt_disable();
   desktop_present_initial_frame(&g_desktop);
   scheduler_preempt_enable();
@@ -410,7 +465,7 @@ int desktop_runtime_start(struct shell_context *ctx) {
   /* Boot may enter with IF=0. The native timer, IDT, foreground task and
    * audio worker are now ready; do not depend on a first voluntary task
    * switch to accidentally enable the timer. Restore caller IF on return. */
-  if (audio_runtime_ready) x64_interrupts_enable();
+  if (timer_ready) x64_interrupts_enable();
   if (g_capyai_launch_pending) {
     g_capyai_launch_pending = 0;
     (void)desktop_launch_capyai();
@@ -550,7 +605,11 @@ int desktop_runtime_start(struct shell_context *ctx) {
   }
 
   desktop_shutdown(&g_desktop);
+  block_device_set_yield_hook((void *)0);
   net_stack_set_yield_hook((void *)0);
+  if (g_desktop_task) {
+    g_desktop_task->priority = saved_priority;
+  }
   fbcon_set_visual_muted(0);
   fbcon_print("[desktop] session stopped\n");
   g_desktop_active = 0;

@@ -16,6 +16,12 @@ and must not call CapyOS compositor internals directly.
 
 ## CapyOS reference version
 
+Development checkpoint 2.28.0 adds multi-step `TaskPlan v1` chat planning
+(`capyai_chat_plan.c`), live ACPI taskbar battery tray readout (`bat:<pct>%`
+when real hardware is present), and desktop/cursor frame-responsiveness
+improvements. Both `capy-ui-widget` (`v2.22`) and `capy-ui-desktop-session`
+(`v1`) ABIs remain additive and backward-compatible.
+
 Development checkpoint 2.27.0 adds discovery of the three optional `/Music/Capy
 *.ogg` preset tracks when opening an empty Media Player. Existing queues are
 preserved, the first track is selected, and opening the player never autoplays.
