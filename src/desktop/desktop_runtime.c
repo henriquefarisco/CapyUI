@@ -14,8 +14,14 @@
 #include "arch/x86_64/kernel_runtime_control.h"
 #include "arch/x86_64/interrupts.h"
 #include "arch/x86_64/platform_timer.h"
+#include "arch/x86_64/timebase.h"
+#include "kernel/container.h"
 #include "kernel/scheduler.h"
 #include "kernel/task.h"
+#include "apps/task_manager.h"
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+#include "kernel/scheduler_work.h"
+#endif
 #include "net/stack.h"
 #include "services/capyai_system_actions.h"
 #include "audio/audio_service.h"
@@ -23,26 +29,45 @@
 #ifdef CAPYOS_MEDIA_PLAYER_SMOKE
 #include "kernel/log/klog.h"
 #endif
+#ifdef CAPYOS_ANTIFREEZE_SMOKE
+#include "kernel/antifreeze_smoke.h"
+#endif
 #include <stddef.h>
 
 static struct task *g_desktop_task = (struct task *)0;
 static struct desktop_session g_desktop;
-static uint64_t g_last_cursor_yield_tick = 0;
+static uint64_t g_last_cursor_yield_us = 0;
 
-static void desktop_pump_foreground_cursor(void) {
+void desktop_pump_foreground_cursor(void) {
   struct mouse_state ms;
-  uint64_t now = pit_ticks();
-  if (now == g_last_cursor_yield_tick) return;
-  g_last_cursor_yield_tick = now;
+  /* Use elapsed time even when IRQ delivery is deferred by a syscall. */
+  uint64_t now = x64_timebase_now_us();
+  if (now - g_last_cursor_yield_us < 2000u) return;
+  g_last_cursor_yield_us = now;
   mouse_ps2_poll();
   mouse_get_state(&ms);
-  if (!g_desktop.cursor_valid || ms.x != g_desktop.cursor_x ||
-      ms.y != g_desktop.cursor_y) {
+  if (compositor_cursor_needs_render(ms.x, ms.y)) {
     compositor_render_cursor(ms.x, ms.y);
     g_desktop.cursor_x = ms.x;
     g_desktop.cursor_y = ms.y;
     g_desktop.cursor_valid = 1;
   }
+}
+
+static void desktop_poll_audio(void) {
+  /* Share a deadline across fast frames and paint bands. The worker and
+   * timer continue to service audio independently. */
+  static uint64_t last_audio_us;
+  uint64_t now = x64_timebase_now_us();
+  if (now - last_audio_us >= 2000u) {
+    last_audio_us = now;
+    audio_service_poll();
+  }
+}
+
+static void desktop_render_service(void) {
+  desktop_poll_audio();
+  desktop_pump_foreground_cursor();
 }
 
 static void desktop_net_yield(void) {
@@ -52,7 +77,14 @@ static void desktop_net_yield(void) {
   if (task_current() != g_desktop_task) {
     if (scheduler_running() && task_current() &&
         !scheduler_preempt_disabled()) {
+      /* A blocking socket syscall arrives with IF=0. If the desktop is
+       * asleep, a plain yield cannot deliver the tick that wakes it. Let
+       * timers/input run at the network stack's explicit wait boundary. */
+      uint64_t flags;
+      __asm__ volatile("pushfq; popq %0; sti; nop; cli" : "=r"(flags)
+                       :: "memory");
       task_yield();
+      if (flags & 0x200u) __asm__ volatile("sti" ::: "memory");
     }
     return;
   }
@@ -445,6 +477,7 @@ int desktop_runtime_start(struct shell_context *ctx) {
   }
   saved_priority = g_desktop_task->priority;
   g_desktop_task->priority = TASK_PRIORITY_HIGH;
+  g_desktop_task->qos_tier = CAPY_TIER_DESKTOP_INTERACTIVE;
   if (ctx && shell_context_session(ctx)) {
     session_set_active(shell_context_session(ctx));
   }
@@ -453,7 +486,7 @@ int desktop_runtime_start(struct shell_context *ctx) {
     fbcon_print("Audio disabled: native timer/worker unavailable.\n");
   timer_ready = audio_runtime_ready || (x64_platform_timer_start_scheduler() == 0);
   /* CapyAI worker/model runtime stays uninitialized until the user opens CapyAI. */
-  compositor_set_service_hook(audio_service_poll);
+  compositor_set_service_hook(desktop_render_service);
   net_stack_set_yield_hook(desktop_net_yield);
   block_device_set_yield_hook(desktop_io_yield);
   scheduler_preempt_disable();
@@ -473,16 +506,38 @@ int desktop_runtime_start(struct shell_context *ctx) {
 #ifdef CAPYOS_CAPYAI_GUI_ASYNC_SMOKE
   (void)capyai_chat_smoke_start();
 #endif
-#ifdef CAPYOS_MEDIA_PLAYER_SMOKE
+#ifdef CAPYOS_ANTIFREEZE_SMOKE
+  antifreeze_smoke_start();
+#elif defined(CAPYOS_MEDIA_PLAYER_SMOKE)
   (void)media_player_smoke_start();
+#endif
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+  extern int desktop_smoke_open_all_apps(void (*between_apps)(void));
+  scheduler_work_smoke_desktop_start();
+  scheduler_preempt_disable();
+  int launched = desktop_smoke_open_all_apps(desktop_pump_foreground_cursor);
+  scheduler_preempt_enable();
+  fbcon_print(launched == 0 ? "[desktop-load] launched 10 menu apps\n"
+                           : "[desktop-load] fail missing menu window\n");
+  scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_LAUNCH);
 #endif
 
   /* Small state machine to distinguish a bare ESC press (exit desktop)
    * from a VT100 arrow-key escape sequence (ESC [ A/B/C/D).
    * escape_state: 0 = idle, 1 = saw ESC, 2 = saw ESC+[ */
   int escape_state = 0;
+  uint64_t last_frame_us = 0;
 
   while (g_desktop_active) {
+    /* Bound device polling to 1 kHz even under continuous pointer motion.
+     * Give runnable clients the BSP between samples, outside the frame guard. */
+    uint64_t now_us = x64_timebase_now_us();
+    if (last_frame_us && now_us - last_frame_us < 1000u) {
+      task_yield();
+      __asm__ volatile("pause");
+      continue;
+    }
+    last_frame_us = now_us;
     char ch = 0;
     int had_activity = 0;
 
@@ -508,16 +563,20 @@ int desktop_runtime_start(struct shell_context *ctx) {
     if (g_desktop_smoke_diag_iter_count < 2u) klog(KLOG_INFO, "[audio-ui] before background");
 #endif
     x64_kernel_runtime_poll_background();
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+    scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_BACKGROUND);
+#endif
 #ifdef CAPYOS_MEDIA_PLAYER_SMOKE
     if (g_desktop_smoke_diag_iter_count < 2u) klog(KLOG_INFO, "[audio-ui] after background");
 #endif
     scheduler_preempt_disable();
     /* Same owner as media-player actions; acknowledge HDA completions even
      * without input/window damage. This is cooperative, never IRQ work. */
-    audio_service_poll();
+    desktop_poll_audio();
     media_player_poll();
 
-    while (kernel_input_trygetc(&ch)) {
+    /* A key-repeat or serial input burst must leave time for mouse and paint. */
+    for (unsigned keys = 0; keys < 32 && kernel_input_trygetc(&ch); ++keys) {
       had_activity = 1;
       if (escape_state == 2) {
         escape_state = 0;
@@ -539,6 +598,17 @@ int desktop_runtime_start(struct shell_context *ctx) {
       }
       if ((uint8_t)ch == KEY_SUPER) {
         desktop_handle_input(&g_desktop, KEY_SUPER, 0);
+        continue;
+      }
+      if ((uint8_t)ch == KEY_FORCE_QUIT) {
+        struct gui_window *focused = compositor_focused_window();
+        uint32_t focused_pid = focused ? focused->gfx_owner_pid : 0u;
+        if (container_force_kill_unresponsive_or_focused(focused_pid) == 0) {
+          fbcon_print("[desktop] Ctrl+Alt+Esc Force-Quit terminated container\n");
+        } else {
+          task_manager_open_view(TASK_MANAGER_VIEW_CONTAINERS);
+        }
+        had_activity = 1;
         continue;
       }
       if ((uint8_t)ch == KEY_TTY_FALLBACK) {
@@ -573,9 +643,25 @@ int desktop_runtime_start(struct shell_context *ctx) {
        * keeps workers away from mutable window state while still allowing
        * them to wait for a bounded, observable result. */
       if (capyai_system_actions_pump() > 0) had_activity = 1;
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+      scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_INPUT);
+#endif
+#ifdef CAPYOS_ANTIFREEZE_SMOKE
+      uint64_t af_paint_t0 = x64_timebase_now_us();
       if (desktop_run_frame(&g_desktop)) had_activity = 1;
-#ifdef CAPYOS_MEDIA_PLAYER_SMOKE
+      antifreeze_smoke_frame(x64_timebase_now_us() - af_paint_t0);
+#else
+      if (desktop_run_frame(&g_desktop)) had_activity = 1;
+#endif
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+      scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_PAINT);
+#endif
+#if defined(CAPYOS_MEDIA_PLAYER_SMOKE) && !defined(CAPYOS_ANTIFREEZE_SMOKE)
       media_player_smoke_note_frame();
+#endif
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+      if (media_player_smoke_result() == 0 && scheduler_work_smoke_desktop_done())
+        desktop_stop();
 #endif
 #ifdef CAPYOS_CAPYAI_GUI_ASYNC_SMOKE
       capyai_chat_smoke_note_frame();
@@ -602,8 +688,14 @@ int desktop_runtime_start(struct shell_context *ctx) {
     if (!g_desktop_active) break;
     task_yield();
     if (!had_activity && !mouse_pending()) desktop_frame_delay();
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+    scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_OTHER_TASKS);
+#endif
   }
 
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+  scheduler_work_smoke_desktop_stop();
+#endif
   desktop_shutdown(&g_desktop);
   block_device_set_yield_hook((void *)0);
   net_stack_set_yield_hook((void *)0);
@@ -652,6 +744,10 @@ int desktop_media_player_smoke_run(void) {
   session_reset(&session);
   shell_context_init(&shell, &session, NULL);
   if (desktop_runtime_start(&shell) != 0) return -1;
+#ifdef CAPYOS_ANTIFREEZE_SMOKE
+  return antifreeze_smoke_result();
+#else
   return media_player_smoke_result();
+#endif
 }
 #endif

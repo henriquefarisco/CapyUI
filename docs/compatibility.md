@@ -16,6 +16,14 @@ and must not call CapyOS compositor internals directly.
 
 ## CapyOS reference version
 
+Development checkpoint 2.29.0 (Etapa 14) integrates `Tier 1 (DESKTOP_INTERACTIVE)`
+session priority, Task Manager `Containers` view (`TASK_MANAGER_VIEW_CONTAINERS`
+via `task_manager_containers.{c,h}` showing Core/Desktop RAM reserves, per-container
+tiers, CPU AP/BSP slices, RSS/quota usage, and `[HUNG]` watchdog indicators),
+and `Ctrl+Alt+Esc` (`KEY_FORCE_QUIT`) instant container termination. Both
+`capy-ui-widget` (`v2.22`) and `capy-ui-desktop-session` (`v1`) ABIs remain
+additive and backward-compatible.
+
 Development checkpoint 2.28.0 adds multi-step `TaskPlan v1` chat planning
 (`capyai_chat_plan.c`), live ACPI taskbar battery tray readout (`bat:<pct>%`
 when real hardware is present), and desktop/cursor frame-responsiveness

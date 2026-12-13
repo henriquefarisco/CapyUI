@@ -48,7 +48,11 @@ def check_contract(root: Path) -> None:
     assert "media_player_smoke_roundtrip()" in apps, "apps smoke must cover the player"
     runtime = function_body(sources["runtime"], "int desktop_runtime_start(")
     worker = runtime.find("audio_service_start_worker()")
-    audio_poll = runtime.find("audio_service_poll();")
+    pump = function_body(sources["runtime"], "static void desktop_poll_audio(")
+    assert "audio_service_poll();" in pump, "desktop audio pump must service the engine"
+    band = function_body(sources["runtime"], "static void desktop_render_service(")
+    assert "desktop_poll_audio();" in band, "long paints must share the audio pump"
+    audio_poll = runtime.find("desktop_poll_audio();")
     player_poll = runtime.find("media_player_poll();")
     frame = runtime.find("desktop_run_frame(")
     assert 0 <= worker < audio_poll < player_poll < frame, (
