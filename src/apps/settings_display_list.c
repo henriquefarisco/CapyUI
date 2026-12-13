@@ -14,6 +14,10 @@
 #include "util/kstring.h"
 
 #include "internal/settings_internal.h"
+
+/* The action handlers publish successful changes to the live settings.
+ * Painting must never wait for config.ini or a background VFS transaction. */
+extern struct system_settings g_shell_settings;
 #include "internal/app_display_list_bridge.h"
 
 #include <stddef.h>
@@ -170,10 +174,9 @@ static int settings_dl_emit_display_tab(struct capy_display_list *out,
                                         int32_t row_w,
                                         uint32_t content_w) {
   const char *lang = app_current_language();
-  struct system_settings live;
   const char *current = "capyos";
   char line[80];
-  if (system_load_settings(&live) == 0 && live.theme[0]) current = live.theme;
+  if (g_shell_settings.theme[0]) current = g_shell_settings.theme;
   if (settings_dl_emit_fit(out, f, cx, cy, content_w,
                            localization_select(lang, "Tema (clique para aplicar):",
                                                "Theme (click to apply):",
@@ -193,7 +196,7 @@ static int settings_dl_emit_display_tab(struct capy_display_list *out,
   line[0] = '\0';
   kbuf_append(line, sizeof(line), localization_select(lang, "Splash: ", "Splash: ", "Splash: "));
   kbuf_append(line, sizeof(line),
-              (system_load_settings(&live) == 0 && live.splash_enabled)
+              (g_shell_settings.splash_enabled)
                   ? localization_select(lang, "habilitado", "enabled", "habilitado")
                   : localization_select(lang, "desabilitado", "disabled", "deshabilitado"));
   return settings_dl_emit_fit(out, f, cx, cy, content_w, line, theme->text_muted);
@@ -310,10 +313,9 @@ static int settings_dl_emit_browser_tab(struct capy_display_list *out,
                                         int32_t action_w,
                                         uint32_t content_w) {
   const char *lang = app_current_language();
-  struct system_settings live;
   char line[80];
   const char *hp = "https://wikipedia.org";
-  if (system_load_settings(&live) == 0 && live.browser_homepage[0]) hp = live.browser_homepage;
+  if (g_shell_settings.browser_homepage[0]) hp = g_shell_settings.browser_homepage;
   line[0] = '\0';
   kbuf_append(line, sizeof(line), localization_select(lang, "Pagina inicial: ", "Home: ", "Pagina principal: "));
   {

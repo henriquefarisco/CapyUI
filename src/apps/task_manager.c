@@ -1,6 +1,9 @@
 #include "apps/task_manager.h"
+#include "task_manager_containers.h"
+#include "drivers/timer/pit.h"
 #include "gui/compositor.h"
 #include "gui/font.h"
+#include "kernel/container.h"
 #include "kernel/process.h"
 #include "kernel/process_iter.h"
 #include "kernel/task.h"
@@ -13,16 +16,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TASK_MANAGER_TAB_COUNT 3
+#define TASK_MANAGER_TAB_COUNT 4
 #define TASK_MANAGER_TAB_HEIGHT 22
 
-/* Post-M5 W2: how many `desktop_run_frame` ticks elapse between
- * automatic Task Manager refreshes. The desktop runs at the
- * compositor's render rate (typically ~60 Hz on real hw, much
- * lower under TCG smoke). 30 frames = ~0.5 s on hw and still
- * sub-second under TCG; snapshot changes refresh immediately and
- * unchanged views still repaint on this cadence. */
-#define TASK_MANAGER_AUTO_REFRESH_FRAMES 30
+/* Cursor-only updates can run much faster than the display. Measure the
+ * periodic refresh in 100 Hz timer ticks, independently of pointer motion. */
+#define TASK_MANAGER_AUTO_REFRESH_TICKS 50u
 
 static struct task_manager_app g_tm;
 static int g_tm_open = 0;
@@ -127,6 +126,9 @@ static uint64_t task_manager_snapshot_for(enum task_manager_view view) {
     }
     return h;
   }
+  if (view == TASK_MANAGER_VIEW_CONTAINERS) {
+    return task_manager_containers_snapshot_hash(h);
+  }
   for (size_t i = 0; i < service_manager_count(); i++) {
     struct system_service_status service;
     if (service_manager_get_at(i, &service) != 0) continue;
@@ -144,6 +146,8 @@ static int task_manager_visible_count_for(enum task_manager_view view) {
     return task_manager_count_tasks();
   case TASK_MANAGER_VIEW_PROCESSES:
     return task_manager_count_processes();
+  case TASK_MANAGER_VIEW_CONTAINERS:
+    return task_manager_containers_count();
   case TASK_MANAGER_VIEW_SERVICES:
   default:
     return (int)service_manager_count();
@@ -216,7 +220,8 @@ void task_manager_set_view(struct task_manager_app *app,
   if (!app) return;
   if (view != TASK_MANAGER_VIEW_SERVICES &&
       view != TASK_MANAGER_VIEW_TASKS &&
-      view != TASK_MANAGER_VIEW_PROCESSES) {
+      view != TASK_MANAGER_VIEW_PROCESSES &&
+      view != TASK_MANAGER_VIEW_CONTAINERS) {
     return;
   }
   if (app->view == view) return;
@@ -232,11 +237,12 @@ void task_manager_tick(void) {
    * window is open. The branch on `g_tm_open` is the hot path's
    * only cost when Task Manager is closed. */
   if (!g_tm_open || !g_tm.window) return;
-  g_tm.refresh_tick++;
+  uint64_t now = pit_ticks();
   if (task_manager_snapshot_for(g_tm.view) == g_tm.snapshot_hash &&
-      g_tm.refresh_tick % TASK_MANAGER_AUTO_REFRESH_FRAMES != 0) {
+      now - g_tm.refresh_tick < TASK_MANAGER_AUTO_REFRESH_TICKS) {
     return;
   }
+  g_tm.refresh_tick = now;
   /* `task_manager_refresh` re-clamps selection/scroll to the new
    * iterator counts AND invalidates the window so the next
    * compositor render hits `task_manager_paint`, which reads
@@ -257,6 +263,11 @@ void task_manager_kill_selected(struct task_manager_app *app) {
     } else {
       (void)service_manager_stop(service.id);
     }
+    task_manager_refresh(app);
+    return;
+  }
+  if (app->view == TASK_MANAGER_VIEW_CONTAINERS) {
+    (void)task_manager_containers_force_kill_row(app->selected);
     task_manager_refresh(app);
     return;
   }
@@ -385,12 +396,13 @@ static void task_manager_invalidate_selection_change(
 
 static enum task_manager_view task_manager_tab_for_x(int32_t x,
                                                      uint32_t window_w) {
-  /* Three equal-width tabs spanning the top strip. */
-  uint32_t third = window_w / 3u;
-  if (third == 0u) return TASK_MANAGER_VIEW_SERVICES;
-  if ((uint32_t)x < third)        return TASK_MANAGER_VIEW_SERVICES;
-  if ((uint32_t)x < 2u * third)   return TASK_MANAGER_VIEW_TASKS;
-  return TASK_MANAGER_VIEW_PROCESSES;
+  uint32_t tab_w = window_w / (uint32_t)TASK_MANAGER_TAB_COUNT;
+  if (tab_w == 0u) return TASK_MANAGER_VIEW_SERVICES;
+  uint32_t idx = (uint32_t)x / tab_w;
+  if (idx >= (uint32_t)TASK_MANAGER_TAB_COUNT) {
+    idx = (uint32_t)(TASK_MANAGER_TAB_COUNT - 1);
+  }
+  return (enum task_manager_view)idx;
 }
 
 static void task_manager_window_mouse(struct gui_window *win, int32_t x, int32_t y,
@@ -446,6 +458,13 @@ static void task_manager_window_scroll(struct gui_window *win, int32_t delta) {
     app->scroll_offset++;
   if (app->scroll_offset != old_offset) {
     task_manager_invalidate_list_area(app);
+  }
+}
+
+void task_manager_open_view(enum task_manager_view view) {
+  task_manager_open();
+  if (g_tm_open && g_tm.window) {
+    task_manager_set_view(&g_tm, view);
   }
 }
 
@@ -510,9 +529,10 @@ static void task_manager_paint_tabs(struct task_manager_app *app,
   const char *labels[TASK_MANAGER_TAB_COUNT] = {
     localization_select(lang, "Servicos", "Services", "Servicios"),
     localization_select(lang, "Tarefas", "Tasks", "Tareas"),
-    localization_select(lang, "Processos", "Processes", "Procesos")
+    localization_select(lang, "Processos", "Processes", "Procesos"),
+    localization_select(lang, "Conteineres", "Containers", "Contenedores")
   };
-  uint32_t third = s->width / 3u;
+  uint32_t third = s->width / (uint32_t)TASK_MANAGER_TAB_COUNT;
   if (third == 0u) return;
   task_manager_fill_rect(s, 0, 0, s->width, TASK_MANAGER_TAB_HEIGHT,
                          theme->window_bg);
@@ -650,12 +670,51 @@ static void task_manager_paint_processes_rows(struct task_manager_app *app,
   }
 }
 
+static void task_manager_paint_containers_rows(
+    struct task_manager_app *app, struct gui_surface *s, const struct font *f,
+    const struct gui_theme_palette *theme) {
+  int32_t footer_y = (int32_t)(s->height - 22);
+  struct container_iter it;
+  struct capy_container_stats c;
+  int row = 0;
+  for (int ok = container_iter_first(&it, &c); ok;
+       ok = container_iter_next(&it, &c)) {
+    char id_buf[8];
+    char ram_buf[24];
+    char cpu_buf[20];
+    int32_t ypos;
+    if (row < app->scroll_offset) { row++; continue; }
+    ypos = task_manager_row_y(row - app->scroll_offset);
+    if (ypos + 18 > footer_y) break;
+    if (row == app->selected) task_manager_highlight_row(s, theme, ypos);
+
+    itoa_simple((int)c.id, id_buf, sizeof(id_buf));
+    task_manager_containers_format_usage(&c, ram_buf, sizeof(ram_buf), cpu_buf,
+                                         sizeof(cpu_buf));
+    font_draw_string(s, f, 8, ypos, id_buf, theme->text);
+    font_draw_string(s, f, 36, ypos, container_tier_label(c.tier), theme->accent);
+    font_draw_string(s, f, 102, ypos,
+                     c.unresponsive ? "[HUNG]" : container_state_label(c.state),
+                     c.unresponsive ? 0x00FF5555u : theme->text_muted);
+    font_draw_string(s, f, 174, ypos, ram_buf, theme->text);
+    font_draw_string(s, f, 256, ypos, cpu_buf, theme->text_muted);
+    font_draw_string(s, f, 326, ypos, c.name[0] ? c.name : "(container)",
+                     theme->text);
+    row++;
+  }
+  if (row == 0) {
+    int32_t ypos = task_manager_row_y(0);
+    font_draw_string(s, f, 8, ypos, "(no active containers)", theme->text_muted);
+  }
+}
+
 static const char *task_manager_view_label(enum task_manager_view view) {
   switch (view) {
-  case TASK_MANAGER_VIEW_SERVICES:  return "Services: ";
-  case TASK_MANAGER_VIEW_TASKS:     return "Tasks: ";
-  case TASK_MANAGER_VIEW_PROCESSES: return "Processes: ";
-  default:                          return "Items: ";
+  case TASK_MANAGER_VIEW_SERVICES:   return "Services: ";
+  case TASK_MANAGER_VIEW_TASKS:      return "Tasks: ";
+  case TASK_MANAGER_VIEW_PROCESSES:  return "Processes: ";
+  case TASK_MANAGER_VIEW_CONTAINERS: return "Containers: ";
+  default:                           return "Items: ";
   }
 }
 
@@ -705,6 +764,8 @@ static void task_manager_paint_footer(struct task_manager_app *app,
                              : localization_select(lang, "Parar", "Stop",
                                                    "Parar");
     if (action_enabled && start_action) btn_bg = theme->accent;
+  } else if (app->view == TASK_MANAGER_VIEW_CONTAINERS) {
+    btn_label = localization_select(lang, "Forcar", "Force", "Forzar");
   } else {
     btn_label = localization_select(lang, "Matar", "Kill", "Matar");
   }
@@ -739,6 +800,13 @@ void task_manager_paint(struct task_manager_app *app) {
     task_manager_paint_header(s, f, theme, "PID    STATE    UID       NAME");
     task_manager_paint_processes_rows(app, s, f, theme);
     break;
+  case TASK_MANAGER_VIEW_CONTAINERS: {
+    char banner[96];
+    task_manager_containers_format_banner(banner, sizeof(banner));
+    task_manager_paint_header(s, f, theme, banner);
+    task_manager_paint_containers_rows(app, s, f, theme);
+    break;
+  }
   case TASK_MANAGER_VIEW_SERVICES:
   default:
     task_manager_paint_header(s, f, theme, "ID  STATE      START NAME");

@@ -20,6 +20,8 @@ struct media_player_state {
     int selected;
     int playing_index;
     int auto_advance;
+    int requested_index;
+    uint32_t request;
     uint64_t playback_id;
     uint32_t progress;
     uint16_t volume;
@@ -141,13 +143,26 @@ int media_player_enqueue(const char *path) {
     kstrcpy(g_media.queue[g_media.count], MEDIA_PLAYER_PATH_MAX, path);
     g_media.selected = (int)g_media.count;
     ++g_media.count;
+    if (g_media.auto_advance && g_media.playing_index >= 0 &&
+        (size_t)(g_media.playing_index + 1) < g_media.count)
+        audio_service_expect_next(g_media.playback_id);
     return 0;
 }
 
 size_t media_player_queue_count(void) { return g_media.count; }
 
+static void mp_cancel_request(void) {
+    uint64_t playback_id;
+    if (!g_media.request) return;
+    if (audio_service_file_result(g_media.request, &playback_id) > 0)
+        g_media.playback_id = playback_id;
+    audio_service_cancel_file(g_media.request);
+    g_media.request = 0;
+}
+
 static void mp_stop_owned(void) {
     struct audio_service_status audio;
+    mp_cancel_request();
     g_media.auto_advance = 0;
     g_media.level_left = g_media.level_right = 0;
     if (audio_service_get_status(&audio) == 0 && audio.playing &&
@@ -157,31 +172,46 @@ static void mp_stop_owned(void) {
 }
 
 static int mp_play_selected(void) {
-    struct audio_service_status audio;
-    g_media.auto_advance = 0;
     if (g_media.selected < 0 || (size_t)g_media.selected >= g_media.count)
         return -1;
-    if (audio_service_play_wav_file(MEDIA_PLAYER_APP_ID,
-                                    g_media.queue[g_media.selected]) != 0) {
-        mp_stop_owned();
+    mp_cancel_request();
+    g_media.auto_advance = 0;
+    g_media.requested_index = g_media.selected;
+    g_media.request = audio_service_queue_file(MEDIA_PLAYER_APP_ID,
+                                               g_media.queue[g_media.selected]);
+    if (!g_media.request) {
         mp_set_status(mp_t("Falha: use WAV/OGG 48 kHz", "Failed: use 48 kHz WAV/OGG",
                            "Fallo: use WAV/OGG 48 kHz"));
         return -1;
     }
-    if (audio_service_get_status(&audio) != 0 || !audio.playing ||
-        audio.active_app_id != MEDIA_PLAYER_APP_ID) return -1;
-    g_media.playback_id = audio.playback_id;
-    g_media.playing_index = g_media.selected;
     g_media.progress = 0;
-    g_media.auto_advance = 1;
-    mp_set_status(mp_t("Audio iniciado", "Audio started", "Audio iniciado"));
+    mp_set_status(mp_t("Carregando audio", "Loading audio", "Cargando audio"));
     return 0;
 }
 
 void media_player_poll(void) {
     struct audio_service_status audio;
     uint32_t progress;
-    if (!g_media.window || audio_service_get_status(&audio) != 0) return;
+    if (!g_media.window) return;
+    if (g_media.request) {
+        uint64_t playback_id;
+        int result = audio_service_file_result(g_media.request, &playback_id);
+        if (result) {
+            g_media.request = 0;
+            if (result > 0) {
+                g_media.playback_id = playback_id;
+                g_media.playing_index = g_media.requested_index;
+                g_media.auto_advance = 1;
+                if ((size_t)(g_media.playing_index + 1) < g_media.count)
+                    audio_service_expect_next(playback_id);
+                mp_set_status(mp_t("Audio iniciado", "Audio started", "Audio iniciado"));
+            } else {
+                mp_set_status(mp_t("Falha: use WAV/OGG 48 kHz", "Failed: use 48 kHz WAV/OGG",
+                                   "Fallo: use WAV/OGG 48 kHz"));
+            }
+        }
+    }
+    if (audio_service_get_status(&audio) != 0) return;
     g_media.volume = audio.global_volume;
     uint16_t left = 0, right = 0;
     if (audio.playing && !audio.last_error && audio.active_app_id == MEDIA_PLAYER_APP_ID &&
@@ -190,7 +220,8 @@ void media_player_poll(void) {
     if (left != g_media.level_left || right != g_media.level_right) {
         g_media.level_left = left;
         g_media.level_right = right;
-        compositor_invalidate(g_media.window->id);
+        struct gui_rect meters = {0, 354, g_media.window->surface.width, 22};
+        compositor_invalidate_rect(g_media.window->id, &meters);
     }
     if (!g_media.auto_advance) return;
     if (audio.playback_id != g_media.playback_id || audio.last_error ||
@@ -206,7 +237,8 @@ void media_player_poll(void) {
          (uint32_t)(audio.played_frames * 100u / audio.source_frames));
     if (progress != g_media.progress) {
         g_media.progress = progress;
-        compositor_invalidate(g_media.window->id);
+        struct gui_rect bar = {0, 298, g_media.window->surface.width, 6};
+        compositor_invalidate_rect(g_media.window->id, &bar);
     }
     if (audio.playing) return;
     g_media.auto_advance = 0; /* Consume EOF once, including the final item. */
@@ -256,6 +288,7 @@ static void mp_mouse(struct gui_window *win, int32_t x, int32_t y,
             mp_set_status(mp_t("Volume aumentado", "Volume raised", "Volumen aumentado"));
         } else if (x >= 408 && x < 512) {
             struct audio_service_status audio;
+            mp_cancel_request();
             g_media.auto_advance = 0;
             g_media.progress = 0;
             if (audio_service_play_test_tone(MEDIA_PLAYER_APP_ID) == 0) {
@@ -354,11 +387,15 @@ int media_player_smoke_roundtrip(void) {
 #include "kernel/log/klog.h"
 static uint64_t mp_smoke_started;
 static unsigned mp_smoke_frames, mp_smoke_progress, mp_smoke_levels;
+static unsigned mp_smoke_loading_frames;
+static int mp_smoke_guarded;
 static int mp_smoke_result = -1;
 
 int media_player_smoke_start(void) {
     mp_smoke_started = x64_timebase_ticks_100hz();
     mp_smoke_frames = mp_smoke_progress = mp_smoke_levels = 0;
+    mp_smoke_loading_frames = 0;
+    mp_smoke_guarded = 0;
     mp_smoke_result = -1;
     com1_puts("[smoke] media-player-playlist starting\n");
     if (audio_service_smoke_preemption() != 0) {
@@ -391,17 +428,11 @@ int media_player_smoke_start(void) {
         return -1;
     }
 #endif
-    if (audio_service_smoke_guarded_playback() != 0) {
-        com1_puts("[smoke] media-player-playlist FAIL guarded-DMA\n");
-        mp_stop_owned();
-        desktop_stop();
-        return -1;
-    }
-    com1_puts("[smoke] media-player-playlist guarded-DMA ready\n");
     return 0;
 }
 
 void media_player_smoke_note_frame(void) {
+    if (mp_smoke_result == 0) return;
     struct audio_service_status audio = {0};
 #ifdef CAPYOS_BUILTIN_MUSIC_SMOKE
     const int tracks = 3;
@@ -412,6 +443,21 @@ void media_player_smoke_note_frame(void) {
 #endif
     const unsigned all_tracks = (1u << tracks) - 1u;
     ++mp_smoke_frames;
+    if (g_media.request) ++mp_smoke_loading_frames;
+    if (g_media.auto_advance && !mp_smoke_guarded) {
+#ifndef CAPYOS_DESKTOP_LOAD_SMOKE
+        if (audio_service_smoke_guarded_playback() != 0) {
+            com1_puts("[smoke] media-player-playlist FAIL guarded-DMA\n");
+            mp_stop_owned();
+            desktop_stop();
+            return;
+        }
+        mp_smoke_guarded = 1;
+        com1_puts("[smoke] media-player-playlist guarded-DMA ready\n");
+#else
+        mp_smoke_guarded = 1;
+#endif
+    }
     if (g_media.playing_index >= 0 && g_media.playing_index < tracks &&
         g_media.level_left > 0 && g_media.level_right > 0 &&
         g_media.level_left <= 32768u && g_media.level_right <= 32768u)
@@ -422,15 +468,18 @@ void media_player_smoke_note_frame(void) {
     if (audio_service_get_status(&audio) == 0 && !audio.last_error &&
         audio.completed && !g_media.auto_advance && g_media.playing_index == tracks - 1 &&
         g_media.progress == 100 && mp_smoke_progress == all_tracks && mp_smoke_levels == all_tracks &&
-        !g_media.level_left && !g_media.level_right && mp_smoke_frames >= 4u) {
+        !g_media.level_left && !g_media.level_right && mp_smoke_frames >= 4u &&
+        mp_smoke_loading_frames >= 2u) {
         mp_smoke_result = 0;
 #ifdef CAPYOS_BUILTIN_MUSIC_SMOKE
         com1_puts("[smoke] media-player-playlist rendered-three-presets\n");
 #else
         com1_puts("[smoke] media-player-playlist rendered-two-tracks\n");
 #endif
+#ifndef CAPYOS_DESKTOP_LOAD_SMOKE
         desktop_stop();
-    } else if (audio.last_error || !g_media.auto_advance ||
+#endif
+    } else if (audio.last_error || (!g_media.auto_advance && !g_media.request) ||
                x64_timebase_ticks_100hz() - mp_smoke_started > timeout) {
         com1_puts("[smoke] media-player-playlist FAIL playback-or-progress\n");
         klog_dump(com1_puts);

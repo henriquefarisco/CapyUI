@@ -1,6 +1,8 @@
 #include "apps/task_manager.h"
+#include "task_manager_containers.h"
 #include "gui/compositor.h"
 #include "gui/font.h"
+#include "kernel/container.h"
 #include "kernel/process.h"
 #include "kernel/process_iter.h"
 #include "kernel/task.h"
@@ -17,7 +19,7 @@
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
 #define TASK_MANAGER_DL_CMD_CAP 384u
 #define TASK_MANAGER_DL_TEXT_CAP 8192u
-#define TASK_MANAGER_TAB_COUNT 3
+#define TASK_MANAGER_TAB_COUNT 4
 #define TASK_MANAGER_TAB_HEIGHT 22
 
 static struct capy_dl_cmd g_tm_dl_cmds[APP_DISPLAY_LIST_BRIDGE_FRAME_COUNT][TASK_MANAGER_DL_CMD_CAP];
@@ -87,6 +89,8 @@ static int task_manager_dl_visible_count(enum task_manager_view view) {
     return task_manager_dl_count_tasks();
   case TASK_MANAGER_VIEW_PROCESSES:
     return task_manager_dl_count_processes();
+  case TASK_MANAGER_VIEW_CONTAINERS:
+    return task_manager_containers_count();
   case TASK_MANAGER_VIEW_SERVICES:
   default:
     return (int)service_manager_count();
@@ -118,9 +122,10 @@ static int task_manager_dl_emit_tabs(struct capy_display_list *out,
   const char *labels[TASK_MANAGER_TAB_COUNT] = {
     localization_select(lang, "Servicos", "Services", "Servicios"),
     localization_select(lang, "Tarefas", "Tasks", "Tareas"),
-    localization_select(lang, "Processos", "Processes", "Procesos")
+    localization_select(lang, "Processos", "Processes", "Procesos"),
+    localization_select(lang, "Conteineres", "Containers", "Contenedores")
   };
-  uint32_t third = width / 3u;
+  uint32_t third = width / (uint32_t)TASK_MANAGER_TAB_COUNT;
   if (third == 0u) return 0;
   if (app_display_list_emit_rect(out, 0, 0, width, TASK_MANAGER_TAB_HEIGHT,
                                  theme->window_bg) != 0) return -1;
@@ -263,12 +268,54 @@ static int task_manager_dl_emit_processes_rows(struct capy_display_list *out,
   return 0;
 }
 
+static int task_manager_dl_emit_containers_rows(
+    struct capy_display_list *out, struct task_manager_app *app,
+    const struct font *f, const struct gui_theme_palette *theme,
+    uint32_t width, int32_t footer_y) {
+  struct container_iter it;
+  struct capy_container_stats c;
+  int row = 0;
+  for (int ok = container_iter_first(&it, &c); ok;
+       ok = container_iter_next(&it, &c)) {
+    char id_buf[8];
+    char ram_buf[24];
+    char cpu_buf[20];
+    int32_t ypos;
+    if (row < app->scroll_offset) { row++; continue; }
+    ypos = task_manager_dl_row_y(row - app->scroll_offset);
+    if (ypos + 18 > footer_y) break;
+    if (row == app->selected &&
+        task_manager_dl_highlight_row(out, width, theme, ypos) != 0) return -1;
+    task_manager_dl_itoa((int)c.id, id_buf, sizeof(id_buf));
+    task_manager_containers_format_usage(&c, ram_buf, sizeof(ram_buf),
+                                         cpu_buf, sizeof(cpu_buf));
+    if (task_manager_dl_emit_text(out, 8, ypos, 24u, f, id_buf, theme->text) != 0) return -1;
+    if (task_manager_dl_emit_text(out, 36, ypos, 64u, f,
+                                  container_tier_label(c.tier), theme->accent) != 0) return -1;
+    if (task_manager_dl_emit_text(out, 102, ypos, 68u, f,
+                                  c.unresponsive ? "[HUNG]" : container_state_label(c.state),
+                                  c.unresponsive ? 0x00FF5555u : theme->text_muted) != 0) return -1;
+    if (task_manager_dl_emit_text(out, 174, ypos, 78u, f, ram_buf, theme->text) != 0) return -1;
+    if (task_manager_dl_emit_text(out, 256, ypos, 66u, f, cpu_buf, theme->text_muted) != 0) return -1;
+    if (task_manager_dl_emit_text(out, 326, ypos, width > 334u ? width - 334u : 0u,
+                                  f, c.name[0] ? c.name : "(container)", theme->text) != 0) return -1;
+    row++;
+  }
+  if (row == 0) {
+    int32_t ypos = task_manager_dl_row_y(0);
+    return task_manager_dl_emit_text(out, 8, ypos, width > 16u ? width - 16u : width,
+                                     f, "(no active containers)", theme->text_muted);
+  }
+  return 0;
+}
+
 static const char *task_manager_dl_view_label(enum task_manager_view view) {
   switch (view) {
-  case TASK_MANAGER_VIEW_SERVICES:  return "Services: ";
-  case TASK_MANAGER_VIEW_TASKS:     return "Tasks: ";
-  case TASK_MANAGER_VIEW_PROCESSES: return "Processes: ";
-  default:                          return "Items: ";
+  case TASK_MANAGER_VIEW_SERVICES:   return "Services: ";
+  case TASK_MANAGER_VIEW_TASKS:      return "Tasks: ";
+  case TASK_MANAGER_VIEW_PROCESSES:  return "Processes: ";
+  case TASK_MANAGER_VIEW_CONTAINERS: return "Containers: ";
+  default:                           return "Items: ";
   }
 }
 
@@ -309,6 +356,8 @@ static int task_manager_dl_emit_footer(struct capy_display_list *out,
     btn_label = start_action ? localization_select(lang, "Iniciar", "Start", "Iniciar")
                              : localization_select(lang, "Parar", "Stop", "Parar");
     if (action_enabled && start_action) btn_bg = theme->accent;
+  } else if (app->view == TASK_MANAGER_VIEW_CONTAINERS) {
+    btn_label = localization_select(lang, "Forcar", "Force", "Forzar");
   } else {
     btn_label = localization_select(lang, "Matar", "Kill", "Matar");
   }
@@ -340,6 +389,13 @@ static int task_manager_emit_display_list(void *producer, struct capy_display_li
     if (task_manager_dl_emit_header(out, f, theme, s->width, "PID    STATE    UID       NAME") != 0) return -1;
     if (task_manager_dl_emit_processes_rows(out, app, f, theme, s->width, footer_y) != 0) return -1;
     break;
+  case TASK_MANAGER_VIEW_CONTAINERS: {
+    char banner[96];
+    task_manager_containers_format_banner(banner, sizeof(banner));
+    if (task_manager_dl_emit_header(out, f, theme, s->width, banner) != 0) return -1;
+    if (task_manager_dl_emit_containers_rows(out, app, f, theme, s->width, footer_y) != 0) return -1;
+    break;
+  }
   case TASK_MANAGER_VIEW_SERVICES:
   default:
     if (task_manager_dl_emit_header(out, f, theme, s->width, "ID  STATE      START NAME") != 0) return -1;

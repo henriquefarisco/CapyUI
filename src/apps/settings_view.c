@@ -34,6 +34,10 @@
 
 #include "internal/settings_internal.h"
 
+/* The action handlers publish successful changes to the live settings.
+ * Painting must never wait for config.ini or a background VFS transaction. */
+extern struct system_settings g_shell_settings;
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -253,10 +257,9 @@ void settings_paint(struct settings_app *app) {
      * apply_theme_choice -> system_save_theme + g_shell_settings
      * update; o desktop loop re-aplica visualmente no proximo frame. */
     const char *lang = app_current_language();
-    struct system_settings live;
     const char *current = "capyos";
-    if (system_load_settings(&live) == 0 && live.theme[0]) {
-      current = live.theme;
+    if (g_shell_settings.theme[0]) {
+      current = g_shell_settings.theme;
     }
     font_draw_string(s, f, cx, cy,
                      localization_select(lang, "Tema (clique para aplicar):",
@@ -279,7 +282,7 @@ void settings_paint(struct settings_app *app) {
     kbuf_append(line, sizeof(line),
                  localization_select(lang, "Splash: ", "Splash: ",
                                       "Splash: "));
-    int splash_on = (system_load_settings(&live) == 0 && live.splash_enabled);
+    int splash_on = (g_shell_settings.splash_enabled);
     kbuf_append(line, sizeof(line),
                  splash_on
                  ? localization_select(lang, "habilitado", "enabled",
@@ -390,11 +393,10 @@ void settings_paint(struct settings_app *app) {
      * botao "Edit homepage" que abre inline_prompt e persiste o
      * novo URL via on_homepage_submit. */
     const char *lang = app_current_language();
-    struct system_settings live;
     char line[80];
     const char *hp = "https://wikipedia.org";
-    if (system_load_settings(&live) == 0 && live.browser_homepage[0]) {
-      hp = live.browser_homepage;
+    if (g_shell_settings.browser_homepage[0]) {
+      hp = g_shell_settings.browser_homepage;
     }
     line[0] = '\0';
     kbuf_append(line, sizeof(line),

@@ -10,6 +10,7 @@
 #include "drivers/input/mouse.h"
 #include "drivers/input/keyboard_layout.h"
 #include "drivers/rtc/rtc.h"
+#include "drivers/timer/pit.h"
 #include "drivers/acpi/acpi_power_devices.h"
 #include "util/kstring.h"
 #include "memory/kmem.h"
@@ -27,6 +28,9 @@
 #include "lang/app_language.h"
 #include "net/stack.h"
 #include "arch/x86_64/apic.h"
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+#include "kernel/scheduler_work.h"
+#endif
 #include <stddef.h>
 
 static struct terminal g_desktop_terminal;
@@ -305,7 +309,7 @@ static void menu_action_media_player(void *user_data) {
  * sai no terminal (abrindo-o se preciso). */
 static void menu_action_browser(void *user_data) {
   (void)user_data;
-  if (kernel_desktop_open_browser_graphical() == 0) return;
+  if (kernel_desktop_open_browser_graphical(desktop_pump_foreground_cursor) == 0) return;
   if (!g_menu_desktop) return;
   desktop_open_terminal(g_menu_desktop);
   if (g_menu_desktop->active_terminal) {
@@ -388,6 +392,29 @@ static void desktop_menu_apps(struct desktop_menu_app *out, uint32_t cap,
   out[n].action = menu_action_media_player; out[n].pinned = 1; n++;
   if (count) *count = n;
 }
+
+#ifdef CAPYOS_DESKTOP_LOAD_SMOKE
+int desktop_smoke_open_all_apps(void (*between_apps)(void)) {
+  struct desktop_menu_app apps[10];
+  uint32_t count;
+  desktop_menu_apps(apps, 10, &count);
+  for (uint32_t i = 0; i < count; ++i) {
+    apps[i].action(NULL);
+    scheduler_work_smoke_desktop_app(i);
+    between_apps();
+  }
+  /* The browser is asynchronous. The Ring-3 render marker covers it. */
+  static const char *const expected[] = {
+    "File Manager", "Calculator", "Settings", "Text Editor", "CapyAI",
+    "Software Center", "Task Manager", "Terminal", "Media Player"
+  };
+  for (unsigned i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+    const struct gui_window *win = compositor_find_window_by_title(expected[i]);
+    if (!win || !win->visible) return -1;
+  }
+  return 0;
+}
+#endif
 
 static void menu_action_toggle_all(void *user_data);
 
@@ -503,6 +530,7 @@ void desktop_init(struct desktop_session *ds, uint32_t *fb, uint32_t w,
   g_menu_show_all = 0;
   desktop_populate_menu(ds);
 
+  ds->clock_next_tick = 0;
   desktop_update_tray(ds);
 
   mouse_set_bounds((int32_t)w, (int32_t)h);
@@ -703,20 +731,24 @@ int desktop_run_frame(struct desktop_session *ds) {
   if (desktop_handle_mouse(ds)) work_done = 1;
   desktop_sample_dispatcher_health(ds);
 
-  {
+  uint64_t now = pit_ticks();
+  if (now >= ds->clock_next_tick) {
     struct rtc_time rtc;
     char clock_buf[16];
-    int clock_changed = 0;
-    rtc_read(&rtc);
-    rtc_format_time(&rtc, clock_buf, sizeof(clock_buf));
-    clock_changed = taskbar_update_clock(&ds->taskbar, clock_buf);
-    if (clock_changed) work_done = 1;
-    if (clock_changed && desktop_update_tray(ds)) work_done = 1;
+    ds->clock_next_tick = now + 1u;
+    if (rtc_try_read(&rtc)) {
+      ds->clock_next_tick = now + 25u;
+      rtc_format_time(&rtc, clock_buf, sizeof(clock_buf));
+      if (taskbar_update_clock(&ds->taskbar, clock_buf)) {
+        work_done = 1;
+        desktop_update_tray(ds);
+      }
+    }
   }
 
   /* Post-M5 W2: Task Manager auto-refresh tick. Cheap when the
    * window is closed (single load + branch); when open it
-   * invalidates ~every TASK_MANAGER_AUTO_REFRESH_FRAMES frames so
+   * refreshes periodically so
    * apps started after the window opened (and processes that
    * exited) reflect in the row list within ~0.5s on real hw. */
   task_manager_tick();
@@ -732,16 +764,16 @@ int desktop_run_frame(struct desktop_session *ds) {
     cursor_changed = !ds->cursor_valid || ds->cursor_x != ms.x ||
                      ds->cursor_y != ms.y ||
                      compositor_cursor_needs_render(ms.x, ms.y);
-    if (scene_dirty) {
-      compositor_render();
-      work_done = 1;
-    }
-    if (scene_dirty || cursor_changed) {
+    if (cursor_changed) {
       compositor_render_cursor(ms.x, ms.y);
       ds->cursor_valid = 1;
       ds->cursor_x = ms.x;
       ds->cursor_y = ms.y;
-      if (cursor_changed) work_done = 1;
+      work_done = 1;
+    }
+    if (scene_dirty) {
+      compositor_render();
+      work_done = 1;
     }
   }
 

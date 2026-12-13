@@ -99,11 +99,12 @@ test: $(TEST_BIN) $(BUILD_DIR)/test_media_path
 	$(BUILD_DIR)/test_media_path
 	python3 tests/test_desktop_logout_contract.py
 	python3 -B tests/test_media_player_contract.py
+	python3 -B tests/test_container_monitor_contract.py
 
 lint:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only $(SRC_WIDGET)
 	git -c core.whitespace=cr-at-eol diff --check
-	test "$(VERSION)" = "2.28.0"
+	test "$(VERSION)" = "2.29.0"
 
 security:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(SRC_WIDGET)
@@ -113,8 +114,8 @@ security:
 # definitions must equal the count of call-sites and both must equal the
 # documented total. Bump this number (and the docs) when adding tests.
 version-check:
-	test "$(VERSION)" = "2.28.0"
-	grep -q "Version: 2.28.0" README.md
+	test "$(VERSION)" = "2.29.0"
+	grep -q "Version: 2.29.0" README.md
 	test "$$(grep -cE '^  test_[a-z0-9_]+\(\);' tests/test_widget_contracts.c)" = "348"
 	test "$$(grep -cE '^static void test_[a-z0-9_]+\(void\)' tests/test_widget_contracts.c)" = "348"
 
