@@ -30,6 +30,7 @@
 #include "lang/app_language.h"
 #include "net/stack.h"
 #include "arch/x86_64/apic.h"
+#include "arch/x86_64/framebuffer_console.h"
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
 #include "kernel/scheduler_work.h"
 #endif
@@ -496,6 +497,21 @@ void desktop_init(struct desktop_session *ds, uint32_t *fb, uint32_t w,
   gui_event_init();
   widget_system_init();
   compositor_init(fb, w, h, pitch);
+  if (settings && settings->display_width >= 640u &&
+      settings->display_height >= 480u &&
+      (settings->display_width != w || settings->display_height != h)) {
+    if (kernel_desktop_set_resolution(settings->display_width,
+                                      settings->display_height) == 0) {
+      fb = kernel_desktop_get_fb();
+      w = kernel_desktop_get_width();
+      h = kernel_desktop_get_height();
+      pitch = kernel_desktop_get_pitch();
+      ds->framebuffer = fb;
+      ds->screen_w = w;
+      ds->screen_h = h;
+      ds->pitch = pitch;
+    }
+  }
   taskbar_init(&ds->taskbar, w, h);
   wm_init(&ds->wm, w, h);
   desktop_apply_theme(ds);
@@ -727,7 +743,41 @@ void desktop_handle_input(struct desktop_session *ds, uint32_t keycode,
 
 int desktop_run_frame(struct desktop_session *ds) {
   int work_done = 0;
+  uint32_t cw = 0u, ch = 0u;
   if (!ds || !ds->active) return 0;
+  compositor_screen_size(&cw, &ch);
+  if (cw >= 640u && ch >= 480u &&
+      (cw != ds->screen_w || ch != ds->screen_h)) {
+    uint32_t max_w = compositor_max_windows();
+    ds->framebuffer = kernel_desktop_get_fb();
+    ds->screen_w = cw;
+    ds->screen_h = ch;
+    ds->pitch = kernel_desktop_get_pitch();
+    ds->wm.screen_w = cw;
+    ds->wm.screen_h = ch;
+    mouse_set_bounds((int32_t)cw, (int32_t)ch);
+    ds->cursor_valid = 0;
+    for (uint32_t i = 0u; i < max_w; ++i) {
+      struct gui_window *w = compositor_window_at_index(i);
+      if (!w || !w->decorated || !w->visible) continue;
+      int32_t nx = w->frame.x;
+      int32_t ny = w->frame.y;
+      if (nx + (int32_t)w->frame.width > (int32_t)cw) {
+        nx = (int32_t)cw - (int32_t)w->frame.width;
+      }
+      if (ny + (int32_t)w->frame.height >
+          (int32_t)ch - AGUAS_DOCK_SAFE_BOTTOM) {
+        ny = (int32_t)ch - AGUAS_DOCK_SAFE_BOTTOM - (int32_t)w->frame.height;
+      }
+      if (nx < 8) nx = 8;
+      if (ny < AGUAS_MENUBAR_H + 4) ny = AGUAS_MENUBAR_H + 4;
+      if (nx != w->frame.x || ny != w->frame.y) {
+        compositor_move_window(w->id, nx, ny);
+      }
+    }
+    compositor_invalidate_all();
+    work_done = 1;
+  }
   if (ds->settings) {
     const char *theme =
         ds->settings->theme[0] ? ds->settings->theme : "aguas-claro";

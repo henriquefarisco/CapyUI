@@ -49,23 +49,25 @@ struct capy_menu_item_def {
 static const struct capy_menu_item_def k_capy_rows[CM_ROW_COUNT] = {
     {"Sobre o CapyOS", NULL, CAPY_ICON_INFO, 0u, 0u, 0u},
     {NULL, NULL, 0u, 1u, 0u, 0u},
-    {"Aplicativos", ">", CAPY_ICON_GRID, 0u, 0u, 1u},
+    {"Aplicativos", NULL, CAPY_ICON_GRID, 0u, 0u, 1u},
     {"Ajustes", NULL, CAPY_ICON_SETTINGS, 0u, 0u, 0u},
-    {"Buscar", "Alt+Espaco", CAPY_ICON_SEARCH, 0u, 0u, 0u},
-    {"Espacos", "Super+Tab", CAPY_ICON_LAYERS, 0u, 0u, 0u},
+    {"Buscar", "Alt+Espa\xc3\xa7" "o", CAPY_ICON_SEARCH, 0u, 0u, 0u},
+    {"Espa\xc3\xa7" "os", "Super+Tab", CAPY_ICON_LAYERS, 0u, 0u, 0u},
     {NULL, NULL, 0u, 1u, 0u, 0u},
-    {"Forcar encerramento...", "Ctrl+Alt+Esc", CAPY_ICON_WARNING, 0u, 0u, 0u},
+    {"For\xc3\xa7" "ar encerramento...", "Ctrl+Alt+Esc", CAPY_ICON_WARNING, 0u, 0u, 0u},
     {NULL, NULL, 0u, 1u, 0u, 0u},
     {"Bloquear tela", NULL, CAPY_ICON_LOCK, 0u, 0u, 0u},
-    {"Encerrar sessao", NULL, CAPY_ICON_POWER, 0u, 0u, 0u},
+    {"Encerrar sess\xc3\xa3" "o", NULL, CAPY_ICON_LOGOUT, 0u, 0u, 0u},
     {"Desligar...", NULL, CAPY_ICON_POWER, 0u, 1u, 0u}};
 
 static const char *const k_drop_items[5][3] = {
     {"Nova janela Arquivos", "Abrir Terminal", "Fechar janela em foco"},
     {"Ajustes do sistema", "Alternar idioma", "Buscar no sistema"},
-    {"Visao de Espacos", "Alternar Claro/Escuro", "Reduzir transparencia"},
-    {"Minimizar janela", "Maximizar / Restaurar", "Proximo espaco"},
-    {"Forcar encerramento", "Monitor de conteineres", "Sobre o CapyOS"}};
+    {"Vis\xc3\xa3" "o de Espa\xc3\xa7" "os", "Alternar Claro/Escuro",
+     "Reduzir transpar\xc3\xaa" "ncia"},
+    {"Minimizar janela", "Maximizar / Restaurar", "Pr\xc3\xb3" "ximo espa\xc3\xa7" "o"},
+    {"For\xc3\xa7" "ar encerramento", "Monitor de cont\xc3\xaa" "ineres",
+     "Sobre o CapyOS"}};
 
 static int32_t capy_row_rect(int idx, struct gui_rect *out) {
   int32_t y = CAPY_MENU_Y + 10;
@@ -148,29 +150,24 @@ static void activate_menubar_drop_row(int menu_idx, int row) {
       settings_open();
     } else if (row == 2) aguas_shell_open_overlay(AGUAS_OV_CAPY_SEARCH);
   } else if (menu_idx == 2) {
+    extern struct system_settings g_shell_settings;
     if (row == 0) {
       aguas_shell_open_overlay(AGUAS_OV_WORKSPACES);
-    } else if (row == 1 && g_aguas.ds) {
+    } else if (row == 1) {
       const struct gui_theme_v2 *t2 = comp2_theme();
-      extern struct system_settings g_shell_settings;
-      const char *next = t2->dark_mode ? "aguas-claro" : "aguas-escuro";
-      (void)system_save_theme(next);
-      comp2_apply_theme_tokens(next);
-      compositor_apply_theme(next, g_aguas.ds->screen_w, g_aguas.ds->screen_h);
-      g_shell_settings.wallpaper[0] = '\0';
-      if (t2->dark_mode) {
-        comp2_set_visual_prefs(0x0066EDD2u, CAPY_WALLPAPER_VAZANTE,
-                               t2->reduce_transparency, t2->reduce_motion,
-                               t2->max_performance, t2->shell_mode,
-                               t2->brightness_pct);
-      }
+      uint8_t next_dark = t2->dark_mode ? 0u : 1u;
+      g_shell_settings.dark_mode = next_dark;
+      comp2_set_dark_mode(next_dark);
+      (void)system_save_settings(&g_shell_settings);
       compositor_invalidate_all();
     } else if (row == 2) {
       const struct gui_theme_v2 *t2 = comp2_theme();
       uint8_t next_rt = t2->reduce_transparency ? 0u : 1u;
+      g_shell_settings.reduce_transparency = next_rt;
       comp2_set_visual_prefs(t2->accent, t2->wallpaper_id, next_rt,
                              t2->reduce_motion, t2->max_performance,
                              t2->shell_mode, t2->brightness_pct);
+      (void)system_save_settings(&g_shell_settings);
       compositor_invalidate_all();
     }
   } else if (menu_idx == 3 && focused) {
@@ -242,7 +239,11 @@ void aguas_capy_menu_paint(struct gui_surface *s) {
                     255u);
     comp2_draw_text(s, NULL, rr.x + 36, rr.y + 8, CAPY_FONT_BODY,
                     k_capy_rows[i].label, fg, 255u);
-    if (k_capy_rows[i].hint) {
+    if (k_capy_rows[i].has_sub) {
+      comp2_draw_icon(s, NULL, rr.x + (int32_t)rr.width - 22, rr.y + 9, 14u,
+                      CAPY_ICON_CHEVRON_RIGHT,
+                      active ? fg : t2->text_secondary, 255u);
+    } else if (k_capy_rows[i].hint) {
       uint32_t hw = comp2_measure_text(CAPY_FONT_CAPTION, k_capy_rows[i].hint);
       comp2_draw_text(s, NULL, rr.x + (int32_t)rr.width - (int32_t)hw - 10,
                       rr.y + 9, CAPY_FONT_CAPTION, k_capy_rows[i].hint,
@@ -312,6 +313,21 @@ int aguas_capy_menu_handle_mouse_down(int32_t x, int32_t y) {
     capy_row_rect(i, &rr);
     if (aguas_pt_in_rect(x, y, &rr)) {
       activate_capy_row(i);
+      return 1;
+    }
+  }
+  return 1;
+}
+
+int aguas_capy_menu_handle_right_click(int32_t x, int32_t y) {
+  if (!g_aguas.aplicativos_open) return 0;
+  struct gui_rect gr = {APPS_GRID_X, APPS_GRID_Y, APPS_GRID_W, APPS_GRID_H};
+  if (!aguas_pt_in_rect(x, y, &gr)) return 0;
+  for (int i = 0; i < (int)CAPY_PLAQUE_COUNT; ++i) {
+    struct gui_rect cr;
+    apps_grid_cell_rect(i, &cr);
+    if (aguas_pt_in_rect(x, y, &cr)) {
+      aguas_dock_toggle_pin((uint8_t)i);
       return 1;
     }
   }

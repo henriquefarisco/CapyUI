@@ -78,6 +78,7 @@ int32_t settings_sidebar_width(uint32_t surface_w, uint8_t scale);
 void settings_layout_tabs(struct settings_app *app);
 int settings_aguas_paint(struct settings_app *app);
 int settings_aguas_handle_mouse(struct settings_app *app, int32_t x, int32_t y);
+void settings_aguas_handle_hover(struct settings_app *app, int32_t x, int32_t y);
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
 int settings_render_display_list(struct settings_app *app);
 void settings_display_list_reset(void);

@@ -2,12 +2,15 @@
 
 #include "arch/x86_64/timebase.h"
 #include "audio/audio_service.h"
+#include "core/system_init.h"
 #include "drivers/rtc/rtc.h"
 #include "gui/taskbar.h"
 #include "net/stack.h"
 #include "util/kstring.h"
 
 #include <stddef.h>
+
+extern struct system_settings g_shell_settings;
 
 static const char *const k_menubar_labels[5] = {
     "Arquivo", "Editar", "Exibir", "Janela", "Ajuda"};
@@ -75,6 +78,7 @@ static void menubar_right_layout(uint32_t screen_w,
                                  struct gui_rect *out_bat,
                                  struct gui_rect *out_vol,
                                  struct gui_rect *out_net,
+                                 struct gui_rect *out_theme,
                                  struct gui_rect *out_ws,
                                  struct gui_rect *out_search) {
   char clk[32];
@@ -95,6 +99,8 @@ static void menubar_right_layout(uint32_t screen_w,
   x -= 26;
   if (out_net) *out_net = (struct gui_rect){x, 4, 24u, 24u};
   x -= 26;
+  if (out_theme) *out_theme = (struct gui_rect){x, 4, 24u, 24u};
+  x -= 26;
   if (out_ws) *out_ws = (struct gui_rect){x, 4, 24u, 24u};
   x -= 26;
   if (out_search) *out_search = (struct gui_rect){x, 4, 24u, 24u};
@@ -104,7 +110,7 @@ void aguas_menubar_paint(struct gui_surface *s) {
   const struct gui_theme_v2 *t2 = comp2_theme();
   struct gui_rect bar = {0, 0, s->width, (uint32_t)AGUAS_MENUBAR_H};
   struct gui_rect capy_pill = {8, 4, 30u, 24u};
-  struct gui_rect clk_r, cc_r, bat_r, vol_r, net_r, ws_r, srch_r;
+  struct gui_rect clk_r, cc_r, bat_r, vol_r, net_r, thm_r, ws_r, srch_r;
   struct net_stack_status ns;
   struct audio_service_status audio;
   char clk[32];
@@ -113,7 +119,7 @@ void aguas_menubar_paint(struct gui_surface *s) {
 
   if (!t2->reduce_transparency && !t2->max_performance) {
     comp2_backdrop_blur_region(s, NULL, &bar, 10u, t2->glass_tint,
-                               t2->dark_mode ? 204u : 196u,
+                               t2->dark_mode ? 186u : 168u,
                                t2->border_subtle, 130u, 0u);
   } else {
     comp2_fill_rect_alpha(s, NULL, &bar, t2->panel_bg, 255u);
@@ -139,8 +145,8 @@ void aguas_menubar_paint(struct gui_surface *s) {
   }
 
   /* Arquivo / Editar / Exibir / Janela / Ajuda */
-  menubar_right_layout(s->width, &clk_r, &cc_r, &bat_r, &vol_r, &net_r, &ws_r,
-                       &srch_r);
+  menubar_right_layout(s->width, &clk_r, &cc_r, &bat_r, &vol_r, &net_r,
+                       &thm_r, &ws_r, &srch_r);
   for (int i = 0; i < 5; ++i) {
     int32_t iw = 0;
     int32_t ix = menubar_item_x(i, &iw);
@@ -156,7 +162,7 @@ void aguas_menubar_paint(struct gui_surface *s) {
                     active ? t2->accent : t2->text_primary, 255u);
   }
 
-  /* Right utility tray glyphs + Control Center + Date/Clock. */
+  /* Right utility tray glyphs + Light/Dark toggle + Control Center + Clock. */
   if (g_aguas.overlay == AGUAS_OV_CAPY_SEARCH || g_aguas.hover_menubar_item == 101) {
     comp2_fill_rounded_rect(s, NULL, &srch_r, 6u, t2->selection_bg, 200u);
   }
@@ -169,15 +175,31 @@ void aguas_menubar_paint(struct gui_surface *s) {
   comp2_draw_icon(s, NULL, ws_r.x + 4, 8, 16u, CAPY_ICON_LAYERS,
                   t2->text_primary, 240u);
 
+  if (g_aguas.hover_menubar_item == 103) {
+    comp2_fill_rounded_rect(s, NULL, &thm_r, 6u, t2->selection_bg, 200u);
+  }
+  comp2_draw_icon(s, NULL, thm_r.x + 4, 8, 16u,
+                  t2->dark_mode ? CAPY_ICON_SUN : CAPY_ICON_MOON,
+                  t2->text_primary, 240u);
+
+  if (g_aguas.hover_menubar_item == 104) {
+    comp2_fill_rounded_rect(s, NULL, &net_r, 6u, t2->selection_bg, 200u);
+  }
   comp2_draw_icon(s, NULL, net_r.x + 4, 8, 16u,
                   net_ok ? CAPY_ICON_WIFI : CAPY_ICON_WIFI_OFF,
                   net_ok ? t2->text_primary : t2->text_secondary, 240u);
 
+  if (g_aguas.hover_menubar_item == 106) {
+    comp2_fill_rounded_rect(s, NULL, &vol_r, 6u, t2->selection_bg, 200u);
+  }
   comp2_draw_icon(s, NULL, vol_r.x + 4, 8, 16u,
                   muted ? CAPY_ICON_VOLUME_OFF : CAPY_ICON_VOLUME,
                   t2->text_primary, 240u);
 
   if (bat_r.width > 0u) {
+    if (g_aguas.hover_menubar_item == 108) {
+      comp2_fill_rounded_rect(s, NULL, &bat_r, 6u, t2->selection_bg, 200u);
+    }
     comp2_draw_icon(s, NULL, bat_r.x + 4, 8, 16u,
                     g_aguas.battery_charging ? CAPY_ICON_BATTERY_CHARGING
                                              : CAPY_ICON_BATTERY,
@@ -193,6 +215,9 @@ void aguas_menubar_paint(struct gui_surface *s) {
                       : t2->text_primary,
                   255u);
 
+  if (g_aguas.hover_menubar_item == 107) {
+    comp2_fill_rounded_rect(s, NULL, &clk_r, 6u, t2->selection_bg, 200u);
+  }
   format_date_clock(clk, sizeof(clk));
   comp2_draw_text(s, NULL, clk_r.x + 8, 9, CAPY_FONT_CAPTION, clk,
                   t2->text_primary, 255u);
@@ -213,7 +238,7 @@ void aguas_menubar_dropdown_rect(struct gui_rect *out) {
 
 int aguas_menubar_handle_mouse_down(int32_t x, int32_t y) {
   struct gui_rect capy_pill = {8, 4, 30u, 24u};
-  struct gui_rect clk_r, cc_r, bat_r, vol_r, net_r, ws_r, srch_r;
+  struct gui_rect clk_r, cc_r, bat_r, vol_r, net_r, thm_r, ws_r, srch_r;
   uint32_t sw = g_aguas.ds ? g_aguas.ds->screen_w : 1280u;
   if (y < 0 || y >= AGUAS_MENUBAR_H) return 0;
 
@@ -222,13 +247,22 @@ int aguas_menubar_handle_mouse_down(int32_t x, int32_t y) {
     return 1;
   }
 
-  menubar_right_layout(sw, &clk_r, &cc_r, &bat_r, &vol_r, &net_r, &ws_r, &srch_r);
+  menubar_right_layout(sw, &clk_r, &cc_r, &bat_r, &vol_r, &net_r,
+                       &thm_r, &ws_r, &srch_r);
   if (aguas_pt_in_rect(x, y, &srch_r)) {
     aguas_shell_open_overlay(AGUAS_OV_CAPY_SEARCH);
     return 1;
   }
   if (aguas_pt_in_rect(x, y, &ws_r)) {
     aguas_shell_open_overlay(AGUAS_OV_WORKSPACES);
+    return 1;
+  }
+  if (aguas_pt_in_rect(x, y, &thm_r)) {
+    uint8_t next_dark = comp2_theme()->dark_mode ? 0u : 1u;
+    g_shell_settings.dark_mode = next_dark;
+    comp2_set_dark_mode(next_dark);
+    (void)system_save_settings(&g_shell_settings);
+    compositor_invalidate_all();
     return 1;
   }
   if (aguas_pt_in_rect(x, y, &cc_r) || aguas_pt_in_rect(x, y, &vol_r) ||
@@ -260,14 +294,20 @@ int aguas_menubar_handle_mouse_move(int32_t x, int32_t y) {
   int prev = g_aguas.hover_menubar_item;
   int next = -1;
   struct gui_rect capy_pill = {8, 4, 30u, 24u};
-  struct gui_rect clk_r, cc_r, bat_r, vol_r, net_r, ws_r, srch_r;
+  struct gui_rect clk_r, cc_r, bat_r, vol_r, net_r, thm_r, ws_r, srch_r;
   uint32_t sw = g_aguas.ds ? g_aguas.ds->screen_w : 1280u;
   if (y >= 0 && y < AGUAS_MENUBAR_H) {
-    menubar_right_layout(sw, &clk_r, &cc_r, &bat_r, &vol_r, &net_r, &ws_r, &srch_r);
+    menubar_right_layout(sw, &clk_r, &cc_r, &bat_r, &vol_r, &net_r,
+                         &thm_r, &ws_r, &srch_r);
     if (aguas_pt_in_rect(x, y, &capy_pill)) next = 100;
     else if (aguas_pt_in_rect(x, y, &srch_r)) next = 101;
     else if (aguas_pt_in_rect(x, y, &ws_r)) next = 102;
+    else if (aguas_pt_in_rect(x, y, &thm_r)) next = 103;
+    else if (aguas_pt_in_rect(x, y, &net_r)) next = 104;
     else if (aguas_pt_in_rect(x, y, &cc_r)) next = 105;
+    else if (aguas_pt_in_rect(x, y, &vol_r)) next = 106;
+    else if (aguas_pt_in_rect(x, y, &clk_r)) next = 107;
+    else if (bat_r.width > 0u && aguas_pt_in_rect(x, y, &bat_r)) next = 108;
     else {
       for (int i = 0; i < 5; ++i) {
         int32_t iw = 0;

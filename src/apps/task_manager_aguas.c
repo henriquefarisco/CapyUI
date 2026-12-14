@@ -15,6 +15,14 @@
 #include <stdint.h>
 
 static int g_tm_details_open = 0;
+static int g_tm_hover_zone = 0; /* 0=none, 1=tab, 2=row, 3=footer */
+static int g_tm_hover_idx = -1;
+
+static uint32_t tm_hover_bg(uint32_t base, int hovered) {
+  const struct gui_theme_v2 *t2 = comp2_theme();
+  if (!hovered) return base;
+  return comp2_adjust_brightness(base, t2->dark_mode ? 118u : 94u);
+}
 
 static void tm_append_u64(char *buf, size_t cap, uint64_t val) {
   kbuf_append_u64(buf, cap, val);
@@ -27,7 +35,7 @@ static const enum task_manager_view k_tab_views[4] = {
     TASK_MANAGER_VIEW_SERVICES};
 
 static const char *const k_tab_titles[4] = {
-    "Conteineres", "Processos", "Tarefas", "Servicos"};
+    "Cont\xc3\xaa" "ineres", "Processos", "Tarefas", "Servi\xc3\xa7" "os"};
 
 static int tm_selected_protected(const struct task_manager_app *app) {
   struct capy_container_stats st;
@@ -67,11 +75,16 @@ int task_manager_aguas_paint(struct task_manager_app *app) {
     comp2_stroke_rounded_rect(s, NULL, &seg, 11u, 1u, t2->border_subtle, 160u);
     for (int i = 0; i < 4; ++i) {
       int active = (app->view == k_tab_views[i]);
+      int hov = (g_tm_hover_zone == 1 && g_tm_hover_idx == i);
       struct gui_rect tr = {seg.x + 4 + i * (int32_t)tab_w, seg.y + 4,
                             tab_w - 2u, 26u};
-      if (active) {
-        comp2_fill_rounded_rect(s, NULL, &tr, 8u, t2->card_bg, 255u);
-        comp2_stroke_rounded_rect(s, NULL, &tr, 8u, 1u, t2->border_subtle, 180u);
+      if (active || hov) {
+        comp2_fill_rounded_rect(s, NULL, &tr, 8u,
+                                active ? t2->card_bg : tm_hover_bg(t2->sidebar_bg, 1),
+                                255u);
+        if (active) {
+          comp2_stroke_rounded_rect(s, NULL, &tr, 8u, 1u, t2->border_subtle, 180u);
+        }
       }
       comp2_draw_text(s, NULL, tr.x + 14, tr.y + 5, CAPY_FONT_BODY,
                       k_tab_titles[i],
@@ -84,19 +97,19 @@ int task_manager_aguas_paint(struct task_manager_app *app) {
   {
     struct gui_rect ban = {16, 56, sw - 32u, 36u};
     char line[128];
-    kstrcpy(line, sizeof(line), "Reservas protegidas · Nucleo ");
+    kstrcpy(line, sizeof(line), "Reservas protegidas \xc2\xb7 N\xc3\xba" "cleo ");
     tm_append_u64(line, sizeof(line), sum.core_reserve_kib / 1024u);
-    kbuf_append(line, sizeof(line), " MiB · Desktop ");
+    kbuf_append(line, sizeof(line), " MiB \xc2\xb7 Desktop ");
     tm_append_u64(line, sizeof(line), sum.desktop_reserve_kib / 1024u);
-    kbuf_append(line, sizeof(line), " MiB · Livre ");
+    kbuf_append(line, sizeof(line), " MiB \xc2\xb7 Livre ");
     tm_append_u64(line, sizeof(line), sum.free_ram_kib / 1024u);
-    kbuf_append(line, sizeof(line), " MiB · ");
+    kbuf_append(line, sizeof(line), " MiB \xc2\xb7 ");
     tm_append_u64(line, sizeof(line), sum.online_cpus);
     kbuf_append(line, sizeof(line), " CPUs");
 
     comp2_fill_rounded_rect(s, NULL, &ban, 10u, t2->selection_bg, 255u);
     comp2_stroke_rounded_rect(s, NULL, &ban, 10u, 1u, t2->border_subtle, 180u);
-    comp2_draw_icon(s, NULL, ban.x + 12, ban.y + 10, 16u, CAPY_ICON_LOCK,
+    comp2_draw_icon(s, NULL, ban.x + 12, ban.y + 10, 16u, CAPY_ICON_SHIELD,
                     t2->accent, 255u);
     comp2_draw_text_ellipsized(s, NULL, ban.x + 34, ban.y + 10, ban.width - 48u,
                                CAPY_FONT_CAPTION, line, t2->text_primary, 255u);
@@ -136,21 +149,28 @@ int task_manager_aguas_paint(struct task_manager_app *app) {
         if (ry + 30 > tbl.y + tbl_h - 4) break;
         struct gui_rect rr = {tbl.x + 6, ry, tbl.width - 12u, 28u};
         int sel = (row == app->selected);
+        int hov = (g_tm_hover_zone == 2 && g_tm_hover_idx == row);
         int prot = (c.tier < CAPY_TIER_APP_CONTAINER);
         uint32_t rbg = c.unresponsive
                            ? t2->warning_bg
-                           : (sel ? t2->selection_bg : t2->card_bg);
+                           : (sel ? t2->selection_bg
+                                  : tm_hover_bg(t2->card_bg, hov));
         comp2_fill_rounded_rect(s, NULL, &rr, 8u, rbg, 255u);
-        if (sel) {
-          comp2_stroke_rounded_rect(s, NULL, &rr, 8u, 1u, t2->accent, 235u);
+        if (sel || hov) {
+          comp2_stroke_rounded_rect(s, NULL, &rr, 8u, 1u, t2->accent,
+                                    sel ? 235u : 150u);
         }
         if (prot) {
-          comp2_draw_icon(s, NULL, rr.x + 8, rr.y + 6, 15u, CAPY_ICON_LOCK,
+          comp2_draw_icon(s, NULL, rr.x + 8, rr.y + 6, 15u, CAPY_ICON_SHIELD,
                           t2->accent, 255u);
+        } else if (c.unresponsive) {
+          comp2_draw_icon(s, NULL, rr.x + 8, rr.y + 6, 15u, CAPY_ICON_WARNING,
+                          t2->warning_fg, 255u);
         }
-        comp2_draw_text_ellipsized(s, NULL, rr.x + (prot ? 28 : 10), rr.y + 6,
+        comp2_draw_text_ellipsized(s, NULL, rr.x + ((prot || c.unresponsive) ? 28 : 10),
+                                   rr.y + 6,
                                    188u, CAPY_FONT_BODY,
-                                   c.name[0] ? c.name : "(conteiner)",
+                                   c.name[0] ? c.name : "(cont\xc3\xaa" "iner)",
                                    c.unresponsive ? t2->warning_fg : t2->text_primary,
                                    255u);
         comp2_draw_text(s, NULL, rr.x + 224, rr.y + 7, CAPY_FONT_CAPTION,
@@ -169,8 +189,8 @@ int task_manager_aguas_paint(struct task_manager_app *app) {
       }
       if (dyn_rows == 0) {
         static const char *const sys_names[2] = {
-            "Nucleo CapyOS", "Desktop Aguas"};
-        static const char *const sys_tiers[2] = {"Protegido · T0", "Protegido · T1"};
+            "N\xc3\xba" "cleo CapyOS", "Desktop \xc3\x81" "guas"};
+        static const char *const sys_tiers[2] = {"Protegido \xc2\xb7 T0", "Protegido \xc2\xb7 T1"};
         uint64_t reserves[2] = {
             sum.core_reserve_kib / 1024u, sum.desktop_reserve_kib / 1024u};
         for (int k = 0; k < 2 && ry + 30 <= tbl.y + tbl_h - 4; ++k) {
@@ -180,7 +200,7 @@ int task_manager_aguas_paint(struct task_manager_app *app) {
           tm_append_u64(rb, sizeof(rb), reserves[k]);
           kbuf_append(rb, sizeof(rb), " MiB");
           comp2_fill_rounded_rect(s, NULL, &rr, 8u, t2->card_bg, 255u);
-          comp2_draw_icon(s, NULL, rr.x + 8, rr.y + 6, 15u, CAPY_ICON_LOCK,
+          comp2_draw_icon(s, NULL, rr.x + 8, rr.y + 6, 15u, CAPY_ICON_SHIELD,
                           t2->accent, 255u);
           comp2_draw_text_ellipsized(s, NULL, rr.x + 28, rr.y + 6, 188u,
                                      CAPY_FONT_BODY, sys_names[k],
@@ -298,22 +318,32 @@ int task_manager_aguas_paint(struct task_manager_app *app) {
     comp2_draw_text(s, NULL, chip.x + 10, chip.y + 8, CAPY_FONT_CAPTION,
                     "Ctrl+Alt+Esc", t2->text_secondary, 255u);
 
-    comp2_fill_rounded_rect(s, NULL, &ref, 9u, t2->sidebar_bg, 255u);
+    comp2_fill_rounded_rect(s, NULL, &ref, 9u,
+                            tm_hover_bg(t2->sidebar_bg,
+                                        g_tm_hover_zone == 3 && g_tm_hover_idx == 0),
+                            255u);
     comp2_stroke_rounded_rect(s, NULL, &ref, 9u, 1u, t2->border_subtle, 180u);
     comp2_draw_text(s, NULL, ref.x + 14, ref.y + 7, CAPY_FONT_BODY,
                     "Atualizar", t2->text_primary, 255u);
 
     comp2_fill_rounded_rect(s, NULL, &det, 9u,
-                            g_tm_details_open ? t2->selection_bg : t2->sidebar_bg,
+                            g_tm_details_open
+                                ? t2->selection_bg
+                                : tm_hover_bg(t2->sidebar_bg,
+                                              g_tm_hover_zone == 3 && g_tm_hover_idx == 1),
                             255u);
     comp2_stroke_rounded_rect(s, NULL, &det, 9u, 1u, t2->border_subtle, 180u);
     comp2_draw_text(s, NULL, det.x + 14, det.y + 7, CAPY_FONT_BODY,
                     "Detalhes", t2->text_primary, 255u);
 
     comp2_fill_rounded_rect(s, NULL, &fk, 10u,
-                            can_kill ? t2->danger_bg : t2->sidebar_bg, 255u);
-    comp2_draw_text(s, NULL, fk.x + 14, fk.y + 7, CAPY_FONT_BODY,
-                    "Forcar encerramento",
+                            can_kill
+                                ? tm_hover_bg(t2->danger_bg,
+                                              g_tm_hover_zone == 3 && g_tm_hover_idx == 2)
+                                : t2->sidebar_bg,
+                            255u);
+    comp2_draw_text(s, NULL, fk.x + 10, fk.y + 7, CAPY_FONT_BODY,
+                    "For\xc3\xa7" "ar encerramento",
                     can_kill ? t2->danger_fg : t2->text_secondary, 255u);
   }
   return 0;
@@ -369,4 +399,39 @@ int task_manager_aguas_handle_mouse(struct task_manager_app *app, int32_t x,
     }
   }
   return 0;
+}
+
+void task_manager_aguas_handle_hover(struct task_manager_app *app, int32_t x,
+                                     int32_t y) {
+  int next_zone = 0;
+  int next_idx = -1;
+  uint32_t sw, sh;
+  int32_t footer_y;
+  if (!app || !app->window || comp2_theme()->shell_mode != CAPY_SHELL_AGUAS ||
+      app->window->surface.width < 360u) {
+    return;
+  }
+  sw = app->window->surface.width;
+  sh = app->window->surface.height;
+  footer_y = (int32_t)sh - 48;
+  if (y >= 12 && y < 46 && x >= 16 && x < (int32_t)sw - 16) {
+    uint32_t tab_w = (sw - 40u) / 4u;
+    int idx = (int)((uint32_t)(x - 16) / (tab_w ? tab_w : 1u));
+    if (idx >= 0 && idx < 4) { next_zone = 1; next_idx = idx; }
+  } else if (y >= footer_y) {
+    if (x >= 126 && x < 218) { next_zone = 3; next_idx = 0; }
+    else if (x >= 226 && x < 312) { next_zone = 3; next_idx = 1; }
+    else if (x >= (int32_t)sw - 178 && x < (int32_t)sw - 16) {
+      next_zone = 3;
+      next_idx = 2;
+    }
+  } else if (y >= 134 && y < footer_y - 8) {
+    next_zone = 2;
+    next_idx = app->scroll_offset + (y - 134) / 32;
+  }
+  if (next_zone != g_tm_hover_zone || next_idx != g_tm_hover_idx) {
+    g_tm_hover_zone = next_zone;
+    g_tm_hover_idx = next_idx;
+    compositor_invalidate(app->window->id);
+  }
 }

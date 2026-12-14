@@ -35,6 +35,8 @@ void task_manager_display_list_reset(void);
 int task_manager_aguas_paint(struct task_manager_app *app);
 int task_manager_aguas_handle_mouse(struct task_manager_app *app, int32_t x,
                                     int32_t y);
+void task_manager_aguas_handle_hover(struct task_manager_app *app, int32_t x,
+                                     int32_t y);
 
 static void itoa_simple(int v, char *buf, int buflen) {
   int p = 0;
@@ -447,6 +449,13 @@ static void task_manager_window_mouse(struct gui_window *win, int32_t x, int32_t
   }
 }
 
+static void task_manager_window_hover(struct gui_window *win, int32_t x,
+                                      int32_t y) {
+  if (!win || !win->user_data) return;
+  task_manager_aguas_handle_hover((struct task_manager_app *)win->user_data,
+                                  x, y);
+}
+
 static void task_manager_window_scroll(struct gui_window *win, int32_t delta) {
   int visible = 0;
   int old_offset = 0;
@@ -503,6 +512,7 @@ void task_manager_open(void) {
   g_tm.window->user_data = &g_tm;
   g_tm.window->on_paint = task_manager_window_paint;
   g_tm.window->on_mouse = task_manager_window_mouse;
+  g_tm.window->on_hover = task_manager_window_hover;
   g_tm.window->on_scroll = task_manager_window_scroll;
   g_tm.window->on_close = task_manager_on_close;
   g_tm.window->on_resize = task_manager_window_resize;

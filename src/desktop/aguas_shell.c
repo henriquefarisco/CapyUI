@@ -44,17 +44,21 @@ int aguas_pt_in_rect(int32_t x, int32_t y, const struct gui_rect *r) {
 void aguas_draw_glass_panel(struct gui_surface *s, const struct gui_rect *rect,
                             uint32_t radius, uint8_t alpha_override) {
   const struct gui_theme_v2 *t2 = comp2_theme();
+  const struct gui_rect *clip = comp2_render_clip();
   uint8_t alpha = alpha_override ? alpha_override : t2->glass_alpha;
+  if (alpha_override > 210u) {
+    alpha = t2->dark_mode ? 204u : 194u;
+  }
   if (!s || !rect || rect->width == 0u || rect->height == 0u) return;
-  comp2_draw_shadow(s, NULL, rect, radius, 8, 16u, t2->shadow_rgb,
+  comp2_draw_shadow(s, clip, rect, radius, 8, 16u, t2->shadow_rgb,
                     t2->dark_mode ? 86u : 46u);
   if (!t2->reduce_transparency && !t2->max_performance) {
     uint32_t blur_r = radius > 12u ? 12u : radius;
-    comp2_backdrop_blur_region(s, NULL, rect, blur_r, t2->glass_tint, alpha,
+    comp2_backdrop_blur_region(s, clip, rect, blur_r, t2->glass_tint, alpha,
                                t2->border_subtle, 180u, radius);
   } else {
-    comp2_fill_rounded_rect(s, NULL, rect, radius, t2->panel_bg, 255u);
-    comp2_stroke_rounded_rect(s, NULL, rect, radius, 1u, t2->border_subtle,
+    comp2_fill_rounded_rect(s, clip, rect, radius, t2->panel_bg, 255u);
+    comp2_stroke_rounded_rect(s, clip, rect, radius, 1u, t2->border_subtle,
                               220u);
   }
 }
@@ -172,9 +176,42 @@ void aguas_shell_trigger_shutdown(void) {
   kernel_request_shutdown();
 }
 
+static void aguas_invalidate_overlay_kind(enum aguas_overlay_kind kind) {
+  uint32_t sw = g_aguas.ds ? g_aguas.ds->screen_w : 1280u;
+  uint32_t sh = g_aguas.ds ? g_aguas.ds->screen_h : 800u;
+  struct gui_rect r;
+  if (kind == AGUAS_OV_NONE) return;
+  if (kind == AGUAS_OV_CONTROL_CENTER) {
+    r = (struct gui_rect){(int32_t)sw > 420 ? (int32_t)sw - 420 : 0, 0,
+                          420u, 520u};
+    compositor_invalidate_desktop_rect(&r);
+    return;
+  }
+  if (kind == AGUAS_OV_CAPY_SEARCH) {
+    int32_t sx = ((int32_t)sw - 640) / 2 - 28;
+    if (sx < 0) sx = 0;
+    r = (struct gui_rect){sx, 0, 696u, 560u};
+    compositor_invalidate_desktop_rect(&r);
+    return;
+  }
+  if (kind == AGUAS_OV_CAPY_MENU || kind == AGUAS_OV_MENUBAR_DROP) {
+    r = (struct gui_rect){0, 0, 620u, 460u};
+    compositor_invalidate_desktop_rect(&r);
+    return;
+  }
+  if (kind == AGUAS_OV_DOCK_CONTEXT) {
+    r = (struct gui_rect){0, (int32_t)sh > 340 ? (int32_t)sh - 340 : 0,
+                          sw, 340u};
+    compositor_invalidate_desktop_rect(&r);
+    return;
+  }
+  compositor_invalidate_all();
+}
+
 void aguas_shell_close_overlays(void) {
-  int had = (g_aguas.overlay != AGUAS_OV_NONE || g_aguas.dock_preview_open ||
-             g_aguas.active_menubar_menu >= 0);
+  enum aguas_overlay_kind prev = g_aguas.overlay;
+  int had_preview = g_aguas.dock_preview_open;
+  int had_mb = (g_aguas.active_menubar_menu >= 0);
   g_aguas.overlay = AGUAS_OV_NONE;
   g_aguas.active_menubar_menu = -1;
   g_aguas.aplicativos_open = 0;
@@ -185,7 +222,14 @@ void aguas_shell_close_overlays(void) {
   g_aguas.dock_context_idx = -1;
   g_aguas.cc_power_open = 0;
   g_aguas.cc_drag_slider = 0;
-  if (had) compositor_invalidate_all();
+  comp2_set_suppress_windows(0);
+  if (had_preview) {
+    compositor_invalidate_all();
+  } else if (prev != AGUAS_OV_NONE) {
+    aguas_invalidate_overlay_kind(prev);
+  } else if (had_mb) {
+    aguas_invalidate_overlay_kind(AGUAS_OV_MENUBAR_DROP);
+  }
 }
 
 void aguas_shell_open_overlay(enum aguas_overlay_kind kind) {
@@ -198,6 +242,8 @@ void aguas_shell_open_overlay(enum aguas_overlay_kind kind) {
     aguas_shell_close_overlays();
     return;
   }
+  enum aguas_overlay_kind prev = g_aguas.overlay;
+  int had_preview = g_aguas.dock_preview_open;
   g_aguas.dock_preview_open = 0;
   g_aguas.dock_preview_idx = -1;
   g_aguas.aplicativos_open = 0;
@@ -206,10 +252,18 @@ void aguas_shell_open_overlay(enum aguas_overlay_kind kind) {
   g_aguas.cc_power_open = 0;
   if (kind != AGUAS_OV_MENUBAR_DROP) g_aguas.active_menubar_menu = -1;
   g_aguas.overlay = kind;
+  comp2_set_suppress_windows(kind == AGUAS_OV_WORKSPACES ? 1 : 0);
   if (kind == AGUAS_OV_CAPY_SEARCH) {
     aguas_capy_search_open();
   }
-  compositor_invalidate_all();
+  if (had_preview || prev == AGUAS_OV_WORKSPACES ||
+      kind == AGUAS_OV_WORKSPACES || kind == AGUAS_OV_LOCK_SCREEN ||
+      kind == AGUAS_OV_ABOUT) {
+    compositor_invalidate_all();
+  } else {
+    aguas_invalidate_overlay_kind(prev);
+    aguas_invalidate_overlay_kind(kind);
+  }
 }
 
 static uint8_t wallpaper_id_from_name(const char *name, const char *theme) {
@@ -228,15 +282,21 @@ void aguas_shell_sync_settings(struct desktop_session *ds) {
   uint8_t br = s->brightness_pct >= 25u && s->brightness_pct <= 100u
                    ? s->brightness_pct
                    : 100u;
-  if (kstreq(g_aguas.last_wallpaper, s->wallpaper) &&
+  uint8_t dm = s->dark_mode ? 1u : 0u;
+  uint8_t dmag = s->dock_magnification ? 1u : 0u;
+  if (g_aguas.settings_synced &&
+      kstreq(g_aguas.last_wallpaper, s->wallpaper) &&
       g_aguas.last_accent == s->accent_color &&
       g_aguas.last_rt == s->reduce_transparency &&
       g_aguas.last_rm == s->reduce_motion &&
       g_aguas.last_mp == s->max_performance &&
       g_aguas.last_sm == s->shell_mode &&
-      g_aguas.last_br == br) {
+      g_aguas.last_br == br &&
+      g_aguas.last_dark_mode == dm &&
+      g_aguas.last_dock_mag == dmag) {
     return;
   }
+  g_aguas.settings_synced = 1u;
   kstrcpy(g_aguas.last_wallpaper, sizeof(g_aguas.last_wallpaper), s->wallpaper);
   g_aguas.last_accent = s->accent_color;
   g_aguas.last_rt = s->reduce_transparency;
@@ -244,7 +304,11 @@ void aguas_shell_sync_settings(struct desktop_session *ds) {
   g_aguas.last_mp = s->max_performance;
   g_aguas.last_sm = s->shell_mode;
   g_aguas.last_br = br;
+  g_aguas.last_dark_mode = dm;
+  g_aguas.last_dock_mag = dmag;
 
+  comp2_set_dark_mode(dm);
+  comp2_set_dock_magnification(dmag);
   comp2_set_visual_prefs(s->accent_color, wp_id, s->reduce_transparency,
                          s->reduce_motion, s->max_performance, s->shell_mode,
                          br);
@@ -266,12 +330,16 @@ void aguas_shell_init(struct desktop_session *ds) {
   g_aguas.hover_menu_row = -1;
   g_aguas.hover_app_grid_idx = -1;
   g_aguas.dock_hover_idx = -1;
+  g_aguas.dock_hover_slot = -1;
+  g_aguas.dock_press_plaque = -1;
   g_aguas.dock_preview_idx = -1;
   g_aguas.dock_preview_hover_card = -1;
   g_aguas.dock_context_idx = -1;
   g_aguas.hover_dock_ctx_row = -1;
+  g_aguas.cc_hover_id = -1;
   g_aguas.ws_count = 2;
   g_aguas.ws_hover_idx = -1;
+  g_aguas.ws_hover_pill = -1;
   if (ds && ds->taskbar.window && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
     compositor_hide_window(ds->taskbar.window->id);
   }
@@ -348,16 +416,16 @@ static void paint_about_modal(struct gui_surface *s) {
   comp2_draw_text(s, NULL, r.x + 84, r.y + 24, CAPY_FONT_TITLE, "CapyOS",
                   t2->text_primary, 255u);
   comp2_draw_text(s, NULL, r.x + 84, r.y + 52, CAPY_FONT_BODY,
-                  "Versao " CAPYOS_VERSION_FULL " · CapyDisplay 2.0",
+                  "Vers\xc3\xa3" "o " CAPYOS_VERSION_FULL " \xc2\xb7 CapyDisplay 2.0",
                   t2->text_secondary, 255u);
   comp2_draw_text(s, NULL, r.x + 22, r.y + 92, CAPY_FONT_BODY,
-                  "Tema: Aguas do Brasil (100% nativo)", t2->text_primary,
+                  "Tema: \xc3\x81guas do Brasil (100% nativo)", t2->text_primary,
                   255u);
   comp2_draw_text(s, NULL, r.x + 22, r.y + 116, CAPY_FONT_CAPTION,
-                  "Icones CC0 (Line 01 & Kenney) · Noto Sans (SIL OFL)",
+                  "\xc3\x8d" "cones CC0 (Line 01 & Kenney) \xc2\xb7 Noto Sans (SIL OFL)",
                   t2->text_secondary, 255u);
   comp2_draw_text(s, NULL, r.x + 22, r.y + 138, CAPY_FONT_CAPTION,
-                  "Atalhos: Super · Alt+Espaco · Super+Tab · Ctrl+Alt+Esc",
+                  "Atalhos: Super \xc2\xb7 Alt+Espa\xc3\xa7" "o \xc2\xb7 Super+Tab \xc2\xb7 Ctrl+Alt+Esc",
                   t2->text_secondary, 255u);
   comp2_fill_rounded_rect(s, NULL, &close_r, 10u, t2->accent, 255u);
   comp2_draw_text(s, NULL, close_r.x + 22, close_r.y + 7, CAPY_FONT_BODY,
@@ -377,7 +445,7 @@ static void paint_lock_screen(struct gui_surface *s) {
   comp2_draw_icon(s, NULL, card.x + bw / 2 - 12, card.y + 20, 24u,
                   CAPY_ICON_LOCK, t2->accent, 255u);
   comp2_draw_text(s, NULL, card.x + 68, card.y + 56, CAPY_FONT_HEADING,
-                  "Sessao bloqueada", t2->text_primary, 255u);
+                  "Sess\xc3\xa3" "o bloqueada", t2->text_primary, 255u);
   comp2_fill_rounded_rect(s, NULL, &btn, 12u, t2->accent, 255u);
   comp2_draw_text(s, NULL, btn.x + 44, btn.y + 9, CAPY_FONT_HEADING,
                   "Desbloquear", 0x00FFFFFFu, 255u);
@@ -401,14 +469,14 @@ void aguas_shell_paint_overlay(struct gui_surface *surf) {
     return;
   }
 
-  if (clip && g_aguas.overlay == AGUAS_OV_NONE && !g_aguas.dock_preview_open) {
+  if (clip && !g_aguas.dock_preview_open) {
     struct gui_rect dr;
     aguas_dock_bounds(&dr);
     if (clip->y >= AGUAS_MENUBAR_H) draw_bar = 0;
-    if (clip->x >= dr.x + (int32_t)dr.width + 24 ||
-        clip->x + (int32_t)clip->width <= dr.x - 24 ||
-        clip->y >= dr.y + (int32_t)dr.height + 20 ||
-        clip->y + (int32_t)clip->height <= dr.y - 36) {
+    if (clip->x >= dr.x + (int32_t)dr.width + 48 ||
+        clip->x + (int32_t)clip->width <= dr.x - 48 ||
+        clip->y >= dr.y + (int32_t)dr.height + 24 ||
+        clip->y + (int32_t)clip->height <= dr.y - 68) {
       draw_dock = 0;
     }
   }
@@ -519,6 +587,10 @@ int aguas_shell_handle_mouse_up(struct desktop_session *ds, int32_t x,
   (void)x;
   (void)y;
   if (!ds || comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) return 0;
+  if (g_aguas.dock_press_plaque >= 0) {
+    g_aguas.dock_press_plaque = -1;
+    compositor_invalidate_all();
+  }
   aguas_control_center_handle_mouse_up();
   return aguas_shell_is_overlay_active();
 }
@@ -527,6 +599,10 @@ int aguas_shell_handle_right_click(struct desktop_session *ds, int32_t x,
                                    int32_t y) {
   if (!ds || comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) return 0;
   if (y < AGUAS_MENUBAR_H) return 1;
+  if (g_aguas.overlay == AGUAS_OV_CAPY_MENU &&
+      aguas_capy_menu_handle_right_click(x, y)) {
+    return 1;
+  }
   if (aguas_dock_handle_right_click(x, y)) return 1;
   if (g_aguas.overlay != AGUAS_OV_NONE) {
     aguas_shell_close_overlays();

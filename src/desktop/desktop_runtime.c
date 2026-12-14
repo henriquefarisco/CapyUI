@@ -665,10 +665,12 @@ int desktop_runtime_start(struct shell_context *ctx) {
       uint64_t af_paint_t0 = x64_timebase_now_us();
       if (desktop_run_frame(&g_desktop)) had_activity = 1;
       antifreeze_smoke_frame(x64_timebase_now_us() - af_paint_t0);
+      had_activity = 1;
 #elif defined(CAPYOS_COMPOSITOR_V2_SMOKE)
       extern void aguas_smoke_tick(struct desktop_session *ds);
       if (desktop_run_frame(&g_desktop)) had_activity = 1;
       aguas_smoke_tick(&g_desktop);
+      had_activity = 1;
 #else
       if (desktop_run_frame(&g_desktop)) had_activity = 1;
 #endif
@@ -706,7 +708,9 @@ int desktop_runtime_start(struct shell_context *ctx) {
     }
     if (!g_desktop_active) break;
     task_yield();
-    if (!had_activity && !mouse_pending()) desktop_frame_delay();
+    if (!had_activity && !mouse_pending() && !compositor_needs_render()) {
+      desktop_frame_delay();
+    }
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
     scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_OTHER_TASKS);
 #endif

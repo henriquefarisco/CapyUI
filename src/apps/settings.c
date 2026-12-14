@@ -244,6 +244,11 @@ static void settings_window_mouse(struct gui_window *win, int32_t x, int32_t y,
   }
 }
 
+static void settings_window_hover(struct gui_window *win, int32_t x, int32_t y) {
+  if (!win || !win->user_data) return;
+  settings_aguas_handle_hover((struct settings_app *)win->user_data, x, y);
+}
+
 void settings_open(void) {
   const struct gui_theme_palette *theme = compositor_theme();
   uint8_t scale = compositor_ui_scale();
@@ -276,6 +281,7 @@ void settings_open(void) {
   g_settings.window->user_data = &g_settings;
   g_settings.window->on_paint = settings_window_paint;
   g_settings.window->on_mouse = settings_window_mouse;
+  g_settings.window->on_hover = settings_window_hover;
   g_settings.window->on_close = settings_on_close;
   g_settings.window->on_resize = settings_window_resize;
   compositor_show_window(g_settings.window->id);

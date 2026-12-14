@@ -5,6 +5,7 @@
 #include "apps/settings.h"
 #include "apps/task_manager.h"
 #include "arch/x86_64/timebase.h"
+#include "auth/user_home.h"
 #include "core/system_init.h"
 #include "drivers/input/keyboard_layout.h"
 #include "drivers/input/mouse.h"
@@ -87,6 +88,8 @@ static void sm_set_theme(const char *theme, const char *wp, uint32_t accent,
   kstrcpy(g_shell_settings.theme, sizeof(g_shell_settings.theme), theme);
   kstrcpy(g_shell_settings.wallpaper, sizeof(g_shell_settings.wallpaper), wp);
   g_shell_settings.accent_color = accent;
+  g_shell_settings.dark_mode = kstreq(theme, "aguas-escuro") ? 1u : 0u;
+  g_shell_settings.dock_magnification = 1u;
   g_shell_settings.brightness_pct = 100u;
   compositor_apply_theme(theme, ds->screen_w, ds->screen_h);
   aguas_shell_sync_settings(ds);
@@ -112,13 +115,24 @@ static void sm_pump_cursor_now(struct desktop_session *ds) {
   }
 }
 
+static void sm_drain_animations(struct desktop_session *ds) {
+  uint64_t anim_t0 = x64_timebase_now_us();
+  while (comp2_anim_has_active() &&
+         x64_timebase_now_us() - anim_t0 < 350000ULL) {
+    sm_pump_cursor_now(ds);
+    if (compositor_needs_render()) compositor_render();
+  }
+}
+
 static void sm_emit_view_ready(struct desktop_session *ds, int32_t cx,
                                int32_t cy, const char *name) {
   struct compositor_v2_metrics m;
   g_sm_cx = cx;
   g_sm_cy = cy;
   g_sm_sweep_dx = 0;
+  sm_drain_animations(ds);
   sm_pump_cursor_now(ds);
+  compositor_invalidate_all();
   compositor_render();
   compositor_render_cursor(cx, cy);
   ds->cursor_valid = 1;
@@ -158,7 +172,8 @@ void aguas_smoke_tick(struct desktop_session *ds) {
     if (now < g_sm_until_tick) break;
     sm_close_all_windows();
     sm_set_theme("aguas-claro", "igarape", 0x00006B60u, ds);
-    file_manager_open_at("/");
+    (void)user_home_prepare("/home/admin", 0u, 0u);
+    file_manager_open();
     {
       struct gui_window *fw = compositor_find_window_by_title("File Manager");
       if (fw) {
@@ -228,7 +243,7 @@ void aguas_smoke_tick(struct desktop_session *ds) {
   case SM_04_PREP:
     aguas_shell_close_overlays();
     sm_close_all_windows();
-    file_manager_open_at("/");
+    file_manager_open();
     media_player_open();
     task_manager_open_view(TASK_MANAGER_VIEW_CONTAINERS);
     {
@@ -311,7 +326,7 @@ void aguas_smoke_tick(struct desktop_session *ds) {
   case SM_08_PREP:
     aguas_shell_close_overlays();
     sm_close_all_windows();
-    file_manager_open_at("/");
+    file_manager_open();
     media_player_open();
     {
       struct gui_window *mw = compositor_find_window_by_title("Media Player");
@@ -324,10 +339,12 @@ void aguas_smoke_tick(struct desktop_session *ds) {
       (void)aguas_shell_handle_right_click(ds, dr.x + 36, dr.y + 30);
       aguas_shell_close_overlays();
       g_aguas.dock_hover_idx = CAPY_PLAQUE_MEDIA;
+      g_aguas.dock_hover_slot = CAPY_PLAQUE_MEDIA;
+      g_aguas.dock_hover_x = aguas_dock_slot_center_x(CAPY_PLAQUE_MEDIA);
       g_aguas.dock_preview_open = 1;
       g_aguas.dock_preview_idx = CAPY_PLAQUE_MEDIA;
       compositor_invalidate_all();
-      sm_emit_view_ready(ds, dr.x + 250, dr.y + 30, "08-dock");
+      sm_emit_view_ready(ds, g_aguas.dock_hover_x, dr.y + 30, "08-dock");
     }
     g_sm_until_tick = now + 220u;
     g_sm_step = SM_08_HOLD;
@@ -341,7 +358,8 @@ void aguas_smoke_tick(struct desktop_session *ds) {
     aguas_shell_close_overlays();
     sm_close_all_windows();
     sm_set_theme("aguas-claro", "igarape", 0x00006B60u, ds);
-    file_manager_open_at("/");
+    (void)user_home_prepare("/home/admin", 0u, 0u);
+    file_manager_open();
     {
       struct gui_window *fw = compositor_find_window_by_title("File Manager");
       if (fw) {
@@ -350,6 +368,9 @@ void aguas_smoke_tick(struct desktop_session *ds) {
         compositor_focus_window(fw->id);
       }
     }
+    compositor_render();
+    sm_drain_animations(ds);
+    compositor_invalidate_all();
     compositor_render();
     comp2_metrics_reset();
     g_sm_cx = 420;
@@ -450,10 +471,11 @@ void aguas_smoke_tick(struct desktop_session *ds) {
         compositor_invalidate_all();
         break;
     }
+    sm_pump_cursor_now(ds);
     compositor_render();
     sm_pump_cursor_now(ds);
     comp2_metrics_get(&m);
-    if (m.last_paint_us >= 16667u) {
+    if (m.last_paint_us >= 14000u) {
       com1_puts("[comp2-smoke] bench_idx=");
       sm_put_u64((uint64_t)g_sm_bench_idx);
       com1_puts(" paint_us=");
@@ -464,6 +486,8 @@ void aguas_smoke_tick(struct desktop_session *ds) {
     if (g_sm_bench_idx >= 24) {
       com1_puts("[comp2-smoke] backend=");
       if (m.gpu_backend_kind == CAPY_GPU_BACKEND_VIRTIO_2D) com1_puts("virtio-2d");
+      else if (m.gpu_backend_kind == CAPY_GPU_BACKEND_VMWARE_SVGA) com1_puts("vmware-svga");
+      else if (m.gpu_backend_kind == CAPY_GPU_BACKEND_BOCHS_VBE) com1_puts("bochs-vbe");
       else if (m.gpu_backend_kind == CAPY_GPU_BACKEND_GOP_FB) com1_puts("gop-fb");
       else com1_puts("none");
       com1_puts(" paint_max_us="); sm_put_u64(m.max_paint_us);

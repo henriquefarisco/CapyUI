@@ -59,6 +59,9 @@ struct aguas_shell {
   uint64_t aplicativos_leave_us;
 
   int dock_hover_idx;
+  int dock_hover_slot;
+  int32_t dock_hover_x;
+  int dock_press_plaque;
   uint64_t dock_hover_since_us;
   int dock_preview_open;
   int dock_preview_idx;
@@ -72,6 +75,7 @@ struct aguas_shell {
   int cc_dnd;
   int cc_power_open;
   int cc_drag_slider; /* 0=none, 1=brightness, 2=volume */
+  int cc_hover_id;
 
   char search_query[64];
   uint32_t search_len;
@@ -81,6 +85,7 @@ struct aguas_shell {
 
   int ws_count;
   int ws_hover_idx;
+  int ws_hover_pill;
   int32_t last_mouse_x;
   int32_t last_mouse_y;
 
@@ -91,6 +96,9 @@ struct aguas_shell {
   uint8_t last_mp;
   uint8_t last_sm;
   uint8_t last_br;
+  uint8_t last_dark_mode;
+  uint8_t last_dock_mag;
+  uint8_t settings_synced;
   uint8_t has_battery;
   uint8_t battery_pct;
   uint8_t battery_charging;
@@ -146,11 +154,17 @@ void aguas_menubar_dropdown_rect(struct gui_rect *out);
 
 void aguas_capy_menu_paint(struct gui_surface *s);
 int aguas_capy_menu_handle_mouse_down(int32_t x, int32_t y);
+int aguas_capy_menu_handle_right_click(int32_t x, int32_t y);
 int aguas_capy_menu_handle_mouse_move(int32_t x, int32_t y);
 int aguas_capy_menu_handle_key(uint32_t keycode);
 
 void aguas_dock_paint(struct gui_surface *s);
 void aguas_dock_bounds(struct gui_rect *out);
+int aguas_dock_slot_center_x(uint8_t plaque_id);
+int aguas_dock_is_pinned(uint8_t plaque_id);
+void aguas_dock_toggle_pin(uint8_t plaque_id);
+void aguas_dock_move_pin(uint8_t plaque_id, int dir);
+void aguas_dock_reset_default_pins(void);
 int aguas_dock_icon_at(int32_t x, int32_t y);
 int aguas_dock_handle_mouse_down(int32_t x, int32_t y);
 int aguas_dock_handle_right_click(int32_t x, int32_t y);

@@ -216,6 +216,7 @@ int desktop_handle_mouse(struct desktop_session *ds) {
           }
         } else {
           int was_wm_drag = (ds->wm.drag_mode != WM_DRAG_NONE);
+          comp2_set_titlebar_press(0u, -1);
           wm_handle_mouse_up(&ds->wm);
           (void)aguas_shell_handle_mouse_up(ds, ms.x, ms.y);
           if (!was_wm_drag && !desktop_overlay_active(ds)) {

@@ -21,11 +21,11 @@ static void preview_panel_bounds(int count, struct gui_rect *out) {
   if (count > 4) count = 4;
   aguas_dock_bounds(&dock);
   w = count * PREVIEW_CARD_W + (count - 1) * PREVIEW_GAP + 24;
-  x = dock.x + 20 + g_aguas.dock_preview_idx * 54 - w / 2 + 24;
+  x = aguas_dock_slot_center_x((uint8_t)g_aguas.dock_preview_idx) - w / 2;
   if (x < 12) x = 12;
   if (x + w > (int32_t)sw - 12) x = (int32_t)sw - w - 12;
   out->x = x;
-  out->y = dock.y - PREVIEW_CARD_H - 30;
+  out->y = dock.y - PREVIEW_CARD_H - 36;
   out->width = (uint32_t)w;
   out->height = PREVIEW_CARD_H + 22u;
 }

@@ -27,6 +27,14 @@ struct fm_thumb_slot {
 static int g_fm_grid_mode = 1;
 static struct fm_thumb_slot g_thumbs[FM_THUMB_SLOTS];
 static uint32_t g_thumb_next = 0u;
+static int g_fm_hover_zone = 0; /* 0=none, 1=sidebar, 2=toolbar, 3=entry */
+static int g_fm_hover_idx = -1;
+
+static uint32_t fm_hover_bg(uint32_t base, int hovered) {
+  const struct gui_theme_v2 *t2 = comp2_theme();
+  if (!hovered) return base;
+  return comp2_adjust_brightness(base, t2->dark_mode ? 118u : 94u);
+}
 
 static int fm_has_ext(const char *name, const char *ext) {
   size_t nl = kstrlen(name);
@@ -49,6 +57,12 @@ static int fm_is_image_name(const char *name) {
 
 static int fm_is_audio_name(const char *name) {
   return fm_has_ext(name, ".wav") || fm_has_ext(name, ".ogg");
+}
+
+static int fm_is_video_name(const char *name) {
+  return fm_has_ext(name, ".mp4") || fm_has_ext(name, ".mkv") ||
+         fm_has_ext(name, ".webm") || fm_has_ext(name, ".avi") ||
+         fm_has_ext(name, ".y4m") || fm_has_ext(name, ".capyv");
 }
 
 static const struct fm_thumb_slot *fm_find_thumb(const char *full_path) {
@@ -111,28 +125,36 @@ static void fm_blit_thumb(struct gui_surface *s, int32_t x, int32_t y,
   }
 }
 
-static void fm_sidebar_places(char out_paths[5][FM_PATH_MAX],
-                              const char *out_labels[5], uint16_t out_icons[5]) {
+static void fm_sidebar_places(char out_paths[7][FM_PATH_MAX],
+                              const char *out_labels[7], uint16_t out_icons[7]) {
   const char *home = fm_initial_path();
   kstrcpy(out_paths[0], FM_PATH_MAX, home);
-  out_labels[0] = "Inicio";
-  out_icons[0] = CAPY_ICON_FOLDER;
+  out_labels[0] = "In\xc3\xad" "cio";
+  out_icons[0] = CAPY_ICON_HOME;
 
   fm_join_path(home, "Desktop", out_paths[1], FM_PATH_MAX);
   out_labels[1] = "Mesa";
   out_icons[1] = CAPY_ICON_MONITOR;
 
-  kstrcpy(out_paths[2], FM_PATH_MAX, "/Music");
-  out_labels[2] = "Musicas";
-  out_icons[2] = CAPY_ICON_MUSIC;
+  fm_join_path(home, "Documentos", out_paths[2], FM_PATH_MAX);
+  out_labels[2] = "Documentos";
+  out_icons[2] = CAPY_ICON_FILE_TEXT;
 
-  kstrcpy(out_paths[3], FM_PATH_MAX, "/system");
-  out_labels[3] = "Sistema";
-  out_icons[3] = CAPY_ICON_SETTINGS;
+  fm_join_path(home, "Downloads", out_paths[3], FM_PATH_MAX);
+  out_labels[3] = "Downloads";
+  out_icons[3] = CAPY_ICON_DOWNLOAD;
 
-  kstrcpy(out_paths[4], FM_PATH_MAX, "/");
-  out_labels[4] = "Raiz /";
-  out_icons[4] = CAPY_ICON_LAYERS;
+  fm_join_path(home, "Imagens", out_paths[4], FM_PATH_MAX);
+  out_labels[4] = "Imagens";
+  out_icons[4] = CAPY_ICON_IMAGE;
+
+  fm_join_path(home, "Musicas", out_paths[5], FM_PATH_MAX);
+  out_labels[5] = "M\xc3\xbasicas";
+  out_icons[5] = CAPY_ICON_MUSIC;
+
+  fm_join_path(home, "Videos", out_paths[6], FM_PATH_MAX);
+  out_labels[6] = "V\xc3\xad" "deos";
+  out_icons[6] = CAPY_ICON_VIDEO;
 }
 
 static void fm_grid_metrics(uint32_t surface_w, int32_t *out_x0, int32_t *out_cw,
@@ -150,12 +172,27 @@ static void fm_grid_metrics(uint32_t surface_w, int32_t *out_x0, int32_t *out_cw
 
 static void paint_toolbar_btn(struct gui_surface *s, int32_t x, int32_t y,
                               uint32_t w, uint16_t icon, const char *txt,
-                              uint32_t bg, uint32_t fg) {
+                              uint32_t bg, uint32_t fg, int hovered,
+                              int draw_up_glyph, int draw_refresh_glyph) {
   const struct gui_theme_v2 *t2 = comp2_theme();
   struct gui_rect r = {x, y, w, 28u};
-  comp2_fill_rounded_rect(s, NULL, &r, 8u, bg, 255u);
-  comp2_stroke_rounded_rect(s, NULL, &r, 8u, 1u, t2->border_subtle, 180u);
-  if (icon != CAPY_ICON_COUNT) {
+  comp2_fill_rounded_rect(s, NULL, &r, 8u, fm_hover_bg(bg, hovered), 255u);
+  comp2_stroke_rounded_rect(s, NULL, &r, 8u, 1u,
+                            hovered ? t2->accent : t2->border_subtle,
+                            hovered ? 225u : 180u);
+  if (draw_up_glyph) {
+    int32_t cx = x + (int32_t)w / 2;
+    int32_t cy = y + 14;
+    comp2_draw_line_aa(s, NULL, cx - 5, cy + 2, cx, cy - 3, fg, 255u);
+    comp2_draw_line_aa(s, NULL, cx, cy - 3, cx + 5, cy + 2, fg, 255u);
+  } else if (draw_refresh_glyph) {
+    int32_t cx = x + (int32_t)w / 2;
+    int32_t cy = y + 14;
+    comp2_draw_line_aa(s, NULL, cx - 5, cy, cx - 1, cy - 4, fg, 255u);
+    comp2_draw_line_aa(s, NULL, cx - 1, cy - 4, cx + 4, cy - 2, fg, 255u);
+    comp2_draw_line_aa(s, NULL, cx + 5, cy, cx + 1, cy + 4, fg, 255u);
+    comp2_draw_line_aa(s, NULL, cx + 1, cy + 4, cx - 4, cy + 2, fg, 255u);
+  } else if (icon != CAPY_ICON_COUNT) {
     comp2_draw_icon(s, NULL, x + (txt ? 7 : ((int32_t)w - 16) / 2), y + 6,
                     16u, icon, fg, 255u);
   }
@@ -168,9 +205,9 @@ static void paint_toolbar_btn(struct gui_surface *s, int32_t x, int32_t y,
 int file_manager_aguas_paint(struct file_manager_app *app) {
   struct gui_surface *s;
   const struct gui_theme_v2 *t2 = comp2_theme();
-  char place_paths[5][FM_PATH_MAX];
-  const char *place_labels[5];
-  uint16_t place_icons[5];
+  char place_paths[7][FM_PATH_MAX];
+  const char *place_labels[7];
+  uint16_t place_icons[7];
   if (!app || !app->window || t2->shell_mode != CAPY_SHELL_AGUAS ||
       app->window->surface.width < 360u) {
     return -1;
@@ -190,13 +227,15 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
   fm_sidebar_places(place_paths, place_labels, place_icons);
   comp2_draw_text(s, NULL, 16, 14, CAPY_FONT_CAPTION, "Locais",
                   t2->text_secondary, 255u);
-  for (int i = 0; i < 5; ++i) {
-    struct gui_rect pr = {10, 36 + i * 34, FM_SIDEBAR_W - 20u, 30u};
+  for (int i = 0; i < 7; ++i) {
+    struct gui_rect pr = {10, 34 + i * 32, FM_SIDEBAR_W - 20u, 28u};
     int active = fm_path_equal(app->current_path, place_paths[i]);
+    int hov = (g_fm_hover_zone == 1 && g_fm_hover_idx == i);
     if (active) comp2_fill_rounded_rect(s, NULL, &pr, 9u, t2->selection_bg, 255u);
-    comp2_draw_icon(s, NULL, pr.x + 10, pr.y + 7, 16u, place_icons[i],
+    else if (hov) comp2_fill_rounded_rect(s, NULL, &pr, 9u, fm_hover_bg(t2->card_bg, 1), 200u);
+    comp2_draw_icon(s, NULL, pr.x + 10, pr.y + 6, 16u, place_icons[i],
                     active ? t2->accent : t2->text_secondary, 255u);
-    comp2_draw_text(s, NULL, pr.x + 32, pr.y + 7, CAPY_FONT_BODY,
+    comp2_draw_text(s, NULL, pr.x + 32, pr.y + 6, CAPY_FONT_BODY,
                     place_labels[i],
                     active ? t2->selection_fg : t2->text_primary, 255u);
   }
@@ -219,21 +258,21 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
   /* Top breadcrumb & toolbar */
   {
     int32_t tx = FM_SIDEBAR_W + 14;
+    int32_t rx = (int32_t)s->width - 236;
     struct gui_rect path_pill = {tx + 70, 12,
-                                 s->width > (uint32_t)(tx + 290)
-                                     ? s->width - (uint32_t)(tx + 290)
-                                     : 90u,
+                                 rx > tx + 80 ? (uint32_t)(rx - (tx + 78)) : 90u,
                                  28u};
-    int32_t rx = (int32_t)s->width - 210;
     struct gui_rect tsep = {FM_SIDEBAR_W + 1, FM_AGUAS_TOPBAR_H - 1,
                             s->width - FM_SIDEBAR_W - 1u, 1u};
 
-    paint_toolbar_btn(s, tx, 12, 30u, CAPY_ICON_SKIP_PREVIOUS, NULL,
+    paint_toolbar_btn(s, tx, 12, 30u, CAPY_ICON_CHEVRON_LEFT, NULL,
                       t2->sidebar_bg,
                       app->previous_path[0] ? t2->text_primary
-                                            : t2->text_secondary);
-    paint_toolbar_btn(s, tx + 34, 12, 30u, CAPY_ICON_CHEVRON_DOWN, NULL,
-                      t2->sidebar_bg, t2->text_primary);
+                                            : t2->text_secondary,
+                      g_fm_hover_zone == 2 && g_fm_hover_idx == 0, 0, 0);
+    paint_toolbar_btn(s, tx + 34, 12, 30u, CAPY_ICON_COUNT, NULL,
+                      t2->sidebar_bg, t2->text_primary,
+                      g_fm_hover_zone == 2 && g_fm_hover_idx == 1, 1, 0);
 
     comp2_fill_rounded_rect(s, NULL, &path_pill, 9u, t2->sidebar_bg, 255u);
     comp2_stroke_rounded_rect(s, NULL, &path_pill, 9u, 1u, t2->border_subtle,
@@ -242,18 +281,23 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
                                path_pill.width - 20u, CAPY_FONT_BODY,
                                app->current_path, t2->text_primary, 255u);
 
-    paint_toolbar_btn(s, rx, 12, 32u,
-                      g_fm_grid_mode ? CAPY_ICON_LAYERS : CAPY_ICON_GRID, NULL,
-                      t2->sidebar_bg, t2->text_primary);
-    paint_toolbar_btn(s, rx + 36, 12, 40u, CAPY_ICON_COUNT, "+Arq",
-                      t2->sidebar_bg, t2->text_primary);
-    paint_toolbar_btn(s, rx + 80, 12, 42u, CAPY_ICON_COUNT, "+Dir",
-                      t2->sidebar_bg, t2->text_primary);
-    paint_toolbar_btn(s, rx + 126, 12, 32u, CAPY_ICON_WINDOW_MAXIMIZE, NULL,
-                      t2->sidebar_bg, t2->text_primary);
-    paint_toolbar_btn(s, rx + 162, 12, 36u, CAPY_ICON_TRASH, NULL,
+    paint_toolbar_btn(s, rx, 12, 30u,
+                      g_fm_grid_mode ? CAPY_ICON_LIST : CAPY_ICON_GRID, NULL,
+                      t2->sidebar_bg, t2->text_primary,
+                      g_fm_hover_zone == 2 && g_fm_hover_idx == 2, 0, 0);
+    paint_toolbar_btn(s, rx + 34, 12, 54u, CAPY_ICON_PLUS, "Arq",
+                      t2->sidebar_bg, t2->text_primary,
+                      g_fm_hover_zone == 2 && g_fm_hover_idx == 3, 0, 0);
+    paint_toolbar_btn(s, rx + 92, 12, 62u, CAPY_ICON_PLUS, "Pasta",
+                      t2->sidebar_bg, t2->text_primary,
+                      g_fm_hover_zone == 2 && g_fm_hover_idx == 4, 0, 0);
+    paint_toolbar_btn(s, rx + 158, 12, 30u, CAPY_ICON_COUNT, NULL,
+                      t2->sidebar_bg, t2->text_primary,
+                      g_fm_hover_zone == 2 && g_fm_hover_idx == 5, 0, 1);
+    paint_toolbar_btn(s, rx + 192, 12, 34u, CAPY_ICON_TRASH, NULL,
                       app->selected >= 0 ? t2->danger_bg : t2->sidebar_bg,
-                      app->selected >= 0 ? t2->danger_fg : t2->text_secondary);
+                      app->selected >= 0 ? t2->danger_fg : t2->text_secondary,
+                      g_fm_hover_zone == 2 && g_fm_hover_idx == 6, 0, 0);
     comp2_fill_rect_alpha(s, NULL, &tsep, t2->border_subtle, 180u);
   }
 
@@ -273,15 +317,22 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
                                 (uint32_t)cw, (uint32_t)ch};
         struct fm_entry *e = &app->entries[i];
         int sel = (i == app->selected);
+        int hov = (g_fm_hover_zone == 3 && g_fm_hover_idx == i);
         const struct fm_thumb_slot *thumb = NULL;
         char full[FM_PATH_MAX];
         if (card.y + (int32_t)card.height > body_bot) break;
 
+        if (sel || hov) {
+          comp2_draw_shadow(s, NULL, &card, 14u, 3, 8u, t2->shadow_rgb,
+                            t2->dark_mode ? 54u : 28u);
+        }
         comp2_fill_rounded_rect(s, NULL, &card, 14u,
-                                sel ? t2->selection_bg : t2->sidebar_bg,
-                                sel ? 255u : 195u);
+                                sel ? t2->selection_bg
+                                    : fm_hover_bg(t2->sidebar_bg, hov),
+                                (sel || hov) ? 255u : 195u);
         comp2_stroke_rounded_rect(s, NULL, &card, 14u, sel ? 2u : 1u,
-                                  sel ? t2->accent : t2->border_subtle, 220u);
+                                  (sel || hov) ? t2->accent : t2->border_subtle,
+                                  220u);
 
         fm_join_path(app->current_path, e->name, full, sizeof(full));
         if (!(e->mode & VFS_MODE_DIR) && fm_is_image_name(e->name)) {
@@ -292,8 +343,13 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
         } else {
           uint16_t ic = (e->mode & VFS_MODE_DIR)
                             ? CAPY_ICON_FOLDER
-                            : (fm_is_audio_name(e->name) ? CAPY_ICON_MUSIC
-                                                         : CAPY_ICON_FILE_TEXT);
+                            : (fm_is_image_name(e->name)
+                                   ? CAPY_ICON_IMAGE
+                                   : (fm_is_video_name(e->name)
+                                          ? CAPY_ICON_VIDEO
+                                          : (fm_is_audio_name(e->name)
+                                                 ? CAPY_ICON_MUSIC
+                                                 : CAPY_ICON_FILE_TEXT)));
           uint32_t ic_col = (e->mode & VFS_MODE_DIR)
                                 ? (t2->dark_mode ? 0x0066EDD2u : 0x001E6FD9u)
                                 : t2->text_secondary;
@@ -314,10 +370,19 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
         struct fm_entry *e = &app->entries[i];
         struct gui_rect row_r = {FM_SIDEBAR_W + 14, y, rw, 28u};
         int sel = (i == app->selected);
+        int hov = (g_fm_hover_zone == 3 && g_fm_hover_idx == i);
         if (sel) comp2_fill_rounded_rect(s, NULL, &row_r, 8u, t2->selection_bg, 255u);
+        else if (hov) comp2_fill_rounded_rect(s, NULL, &row_r, 8u, fm_hover_bg(t2->sidebar_bg, 1), 220u);
         comp2_draw_icon(s, NULL, row_r.x + 8, row_r.y + 6, 16u,
-                        (e->mode & VFS_MODE_DIR) ? CAPY_ICON_FOLDER
-                                                 : CAPY_ICON_FILE_TEXT,
+                        (e->mode & VFS_MODE_DIR)
+                            ? CAPY_ICON_FOLDER
+                            : (fm_is_image_name(e->name)
+                                   ? CAPY_ICON_IMAGE
+                                   : (fm_is_video_name(e->name)
+                                          ? CAPY_ICON_VIDEO
+                                          : (fm_is_audio_name(e->name)
+                                                 ? CAPY_ICON_MUSIC
+                                                 : CAPY_ICON_FILE_TEXT))),
                         (e->mode & VFS_MODE_DIR) ? t2->accent
                                                  : t2->text_secondary,
                         255u);
@@ -346,9 +411,9 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
 int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
                                     int32_t y) {
   const struct gui_theme_v2 *t2 = comp2_theme();
-  char place_paths[5][FM_PATH_MAX];
-  const char *place_labels[5];
-  uint16_t place_icons[5];
+  char place_paths[7][FM_PATH_MAX];
+  const char *place_labels[7];
+  uint16_t place_icons[7];
   uint32_t sw;
   if (!app || !app->window || t2->shell_mode != CAPY_SHELL_AGUAS ||
       app->window->surface.width < 360u) {
@@ -359,8 +424,8 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
   /* Sidebar quick places */
   if (x < FM_SIDEBAR_W) {
     fm_sidebar_places(place_paths, place_labels, place_icons);
-    for (int i = 0; i < 5; ++i) {
-      if (y >= 36 + i * 34 && y < 66 + i * 34) {
+    for (int i = 0; i < 7; ++i) {
+      if (y >= 34 + i * 32 && y < 62 + i * 32) {
         file_manager_navigate(app, place_paths[i]);
         return 0;
       }
@@ -371,7 +436,7 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
   /* Toolbar actions */
   if (y < FM_AGUAS_TOPBAR_H) {
     int32_t tx = FM_SIDEBAR_W + 14;
-    int32_t rx = (int32_t)sw - 210;
+    int32_t rx = (int32_t)sw - 236;
     if (x >= tx && x < tx + 30 && y >= 12 && y < 40) {
       file_manager_navigate_back(app);
       return 0;
@@ -380,12 +445,12 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
       file_manager_navigate_up(app);
       return 0;
     }
-    if (x >= rx && x < rx + 32 && y >= 12 && y < 40) {
+    if (x >= rx && x < rx + 30 && y >= 12 && y < 40) {
       g_fm_grid_mode = !g_fm_grid_mode;
       compositor_invalidate(app->window->id);
       return 0;
     }
-    if (x >= rx + 36 && x < rx + 76 && y >= 12 && y < 40) {
+    if (x >= rx + 34 && x < rx + 88 && y >= 12 && y < 40) {
       char path[FM_PATH_MAX];
       if (fm_unique_path(app, "novo_arquivo", ".txt", path, sizeof(path)) == 0 &&
           vfs_create(path, VFS_MODE_FILE, NULL) == 0) {
@@ -394,7 +459,7 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
       }
       return 0;
     }
-    if (x >= rx + 80 && x < rx + 122 && y >= 12 && y < 40) {
+    if (x >= rx + 92 && x < rx + 154 && y >= 12 && y < 40) {
       char path[FM_PATH_MAX];
       if (fm_unique_path(app, "nova_pasta", NULL, path, sizeof(path)) == 0 &&
           vfs_create(path, VFS_MODE_DIR, NULL) == 0) {
@@ -403,11 +468,11 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
       }
       return 0;
     }
-    if (x >= rx + 126 && x < rx + 158 && y >= 12 && y < 40) {
+    if (x >= rx + 158 && x < rx + 188 && y >= 12 && y < 40) {
       file_manager_load_path(app, app->current_path, 1);
       return 0;
     }
-    if (x >= rx + 162 && x < rx + 198 && y >= 12 && y < 40 && app->selected >= 0) {
+    if (x >= rx + 192 && x < rx + 226 && y >= 12 && y < 40 && app->selected >= 0) {
       fm_request_delete_selected(app);
       return 0;
     }
@@ -450,4 +515,62 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
     }
   }
   return 0;
+}
+
+void file_manager_aguas_handle_hover(struct file_manager_app *app, int32_t x,
+                                     int32_t y) {
+  int next_zone = 0;
+  int next_idx = -1;
+  uint32_t sw;
+  if (!app || !app->window || comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) {
+    return;
+  }
+  sw = app->window->surface.width;
+  if (x < FM_SIDEBAR_W) {
+    for (int i = 0; i < 7; ++i) {
+      if (y >= 34 + i * 32 && y < 62 + i * 32) {
+        next_zone = 1;
+        next_idx = i;
+        break;
+      }
+    }
+  } else if (y < FM_AGUAS_TOPBAR_H && y >= 12 && y < 40) {
+    int32_t tx = FM_SIDEBAR_W + 14;
+    int32_t rx = (int32_t)sw - 236;
+    if (x >= tx && x < tx + 30) { next_zone = 2; next_idx = 0; }
+    else if (x >= tx + 34 && x < tx + 64) { next_zone = 2; next_idx = 1; }
+    else if (x >= rx && x < rx + 30) { next_zone = 2; next_idx = 2; }
+    else if (x >= rx + 34 && x < rx + 88) { next_zone = 2; next_idx = 3; }
+    else if (x >= rx + 92 && x < rx + 154) { next_zone = 2; next_idx = 4; }
+    else if (x >= rx + 158 && x < rx + 188) { next_zone = 2; next_idx = 5; }
+    else if (x >= rx + 192 && x < rx + 226) { next_zone = 2; next_idx = 6; }
+  } else {
+    int32_t body_y = FM_AGUAS_TOPBAR_H + 10;
+    if (g_fm_grid_mode) {
+      int32_t gx0 = 0, cw = 0, ch = 0;
+      int cols = 0;
+      fm_grid_metrics(sw, &gx0, &cw, &ch, &cols);
+      for (int i = app->scroll_offset; i < app->entry_count; ++i) {
+        int rel = i - app->scroll_offset;
+        int32_t cx = gx0 + (rel % cols) * (cw + 10);
+        int32_t cy = body_y + (rel / cols) * (ch + 10);
+        if (x >= cx && x < cx + cw && y >= cy && y < cy + ch) {
+          next_zone = 3;
+          next_idx = i;
+          break;
+        }
+      }
+    } else if (y >= body_y) {
+      int idx = app->scroll_offset + (y - body_y) / 32;
+      if (idx >= 0 && idx < app->entry_count) {
+        next_zone = 3;
+        next_idx = idx;
+      }
+    }
+  }
+  if (next_zone != g_fm_hover_zone || next_idx != g_fm_hover_idx) {
+    g_fm_hover_zone = next_zone;
+    g_fm_hover_idx = next_idx;
+    compositor_invalidate(app->window->id);
+  }
 }

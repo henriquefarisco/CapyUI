@@ -3,6 +3,8 @@
 #include "apps/file_manager.h"
 #include "apps/media_player.h"
 #include "apps/settings.h"
+#include "auth/session.h"
+#include "auth/user.h"
 #include "drivers/input/keyboard_layout.h"
 #include "fs/vfs.h"
 #include "gui/desktop_runtime.h"
@@ -90,13 +92,29 @@ static void search_rebuild_results(void) {
       struct search_vfs_ctx mctx = {"/Music", 1, 0};
       (void)vfs_listdir("/Music", search_vfs_cb, &mctx);
     }
-    if (g_aguas.search_result_count < AGUAS_SEARCH_MAX_RESULTS - 1) {
-      struct search_vfs_ctx hctx = {"/home", 0, 0};
-      (void)vfs_listdir("/home", search_vfs_cb, &hctx);
-    }
-    if (g_aguas.search_result_count < AGUAS_SEARCH_MAX_RESULTS - 1) {
-      struct search_vfs_ctx sctx = {"/system", 0, 0};
-      (void)vfs_listdir("/system", search_vfs_cb, &sctx);
+    {
+      struct session_context *sess = session_active();
+      const struct user_record *user = sess ? session_user(sess) : NULL;
+      if (user && user->home[0] && !kstreq(user->home, "/")) {
+        static const char *const k_sub[5] = {
+            "Documentos", "Downloads", "Imagens", "Musicas", "Videos"};
+        char hpath[96];
+        struct search_vfs_ctx hctx = {user->home, 0, 0};
+        if (g_aguas.search_result_count < AGUAS_SEARCH_MAX_RESULTS - 1) {
+          (void)vfs_listdir(user->home, search_vfs_cb, &hctx);
+        }
+        for (int sidx = 0; sidx < 5 && g_aguas.search_result_count < AGUAS_SEARCH_MAX_RESULTS - 1;
+             ++sidx) {
+          struct search_vfs_ctx sctx;
+          kstrcpy(hpath, sizeof(hpath), user->home);
+          kbuf_append(hpath, sizeof(hpath), "/");
+          kbuf_append(hpath, sizeof(hpath), k_sub[sidx]);
+          sctx.dir = hpath;
+          sctx.is_music = (sidx == 3);
+          sctx.seen = 0;
+          (void)vfs_listdir(hpath, search_vfs_cb, &sctx);
+        }
+      }
     }
   }
 
@@ -129,6 +147,13 @@ static void search_bounds(struct gui_rect *out) {
   out->y = 108;
   out->width = w;
   out->height = h;
+}
+
+static void search_invalidate_self(void) {
+  struct gui_rect box;
+  search_bounds(&box);
+  struct gui_rect r = {box.x - 24, box.y - 24, box.width + 48u, 464u};
+  compositor_invalidate_desktop_rect(&r);
 }
 
 static void search_activate_index(int idx) {
@@ -174,7 +199,7 @@ void aguas_capy_search_paint(struct gui_surface *s) {
   } else {
     comp2_draw_text_ellipsized(s, NULL, box.x + 54, box.y + 18, box.width - 130u,
                                CAPY_FONT_HEADING,
-                               "Buscar apps, arquivos, musicas ou CapyAI...",
+                               "Buscar apps, arquivos, m\xc3\xbasicas ou CapyAI...",
                                t2->text_secondary, 210u);
   }
   esc_pill = (struct gui_rect){box.x + (int32_t)box.width - 60, box.y + 15, 42u, 24u};
@@ -205,9 +230,11 @@ void aguas_capy_search_paint(struct gui_surface *s) {
                                CAPY_FONT_CAPTION, r->subtitle,
                                t2->text_secondary, 230u);
     if (is_ai) {
-      struct gui_rect badge = {rr.x + (int32_t)rr.width - 82, rr.y + 10, 70u, 24u};
+      struct gui_rect badge = {rr.x + (int32_t)rr.width - 86, rr.y + 10, 76u, 24u};
       comp2_fill_rounded_rect(s, NULL, &badge, 8u, t2->capyai_accent, 235u);
-      comp2_draw_text(s, NULL, badge.x + 12, badge.y + 5, CAPY_FONT_CAPTION,
+      comp2_draw_icon(s, NULL, badge.x + 6, badge.y + 5, 14u,
+                      CAPY_ICON_SPARKLE, 0x00FFFFFFu, 255u);
+      comp2_draw_text(s, NULL, badge.x + 23, badge.y + 5, CAPY_FONT_CAPTION,
                       "CapyAI", 0x00FFFFFFu, 255u);
     }
     ry += 50;
@@ -258,7 +285,7 @@ int aguas_capy_search_handle_mouse_move(int32_t x, int32_t y) {
   }
   if (next != g_aguas.search_selected) {
     g_aguas.search_selected = next;
-    compositor_invalidate_all();
+    search_invalidate_self();
   }
   return 1;
 }
@@ -268,7 +295,7 @@ int aguas_capy_search_handle_key(uint32_t keycode, char ch) {
     if (g_aguas.search_result_count > 0) {
       g_aguas.search_selected =
           (g_aguas.search_selected + 1) % g_aguas.search_result_count;
-      compositor_invalidate_all();
+      search_invalidate_self();
     }
     return 1;
   }
@@ -277,7 +304,7 @@ int aguas_capy_search_handle_key(uint32_t keycode, char ch) {
       g_aguas.search_selected =
           (g_aguas.search_selected + g_aguas.search_result_count - 1) %
           g_aguas.search_result_count;
-      compositor_invalidate_all();
+      search_invalidate_self();
     }
     return 1;
   }
@@ -290,7 +317,7 @@ int aguas_capy_search_handle_key(uint32_t keycode, char ch) {
       g_aguas.search_len--;
       g_aguas.search_query[g_aguas.search_len] = '\0';
       search_rebuild_results();
-      compositor_invalidate_all();
+      search_invalidate_self();
     }
     return 1;
   }
@@ -298,7 +325,7 @@ int aguas_capy_search_handle_key(uint32_t keycode, char ch) {
     g_aguas.search_query[g_aguas.search_len++] = ch;
     g_aguas.search_query[g_aguas.search_len] = '\0';
     search_rebuild_results();
-    compositor_invalidate_all();
+    search_invalidate_self();
     return 1;
   }
   return 1;
