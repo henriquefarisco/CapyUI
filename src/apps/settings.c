@@ -19,6 +19,8 @@
  */
 #include "apps/settings.h"
 #include "gui/compositor.h"
+#include "gui/compositor_assets_ids.h"
+#include "gui/compositor_v2.h"
 #include "gui/font.h"
 #include "gui/widget.h"
 #include "lang/app_language.h"
@@ -209,6 +211,7 @@ static void settings_window_mouse(struct gui_window *win, int32_t x, int32_t y,
   struct gui_event ev;
   if (!win || !win->user_data || !(buttons & 1)) return;
   app = (struct settings_app *)win->user_data;
+  if (settings_aguas_handle_mouse(app, x, y) == 0) return;
   kmemzero(&ev, sizeof(ev));
   ev.type = GUI_EVENT_MOUSE_DOWN;
   ev.mouse.x = x;
@@ -261,8 +264,13 @@ void settings_open(void) {
   settings_cleanup();
   kmemzero(&g_settings, sizeof(g_settings));
 
-  g_settings.window = compositor_create_window("Settings", 100, 70, width, height);
+  if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    if (width < 640u) width = 640u;
+    if (height < 460u) height = 460u;
+  }
+  g_settings.window = compositor_create_window("Settings", 100, 76, width, height);
   if (!g_settings.window) return;
+  g_settings.window->app_plaque_id = CAPY_PLAQUE_SETTINGS;
   g_settings.window->bg_color = theme->window_bg;
   g_settings.window->border_color = theme->window_border;
   g_settings.window->user_data = &g_settings;

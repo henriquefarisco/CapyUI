@@ -508,6 +508,8 @@ int desktop_runtime_start(struct shell_context *ctx) {
 #endif
 #ifdef CAPYOS_ANTIFREEZE_SMOKE
   antifreeze_smoke_start();
+#elif defined(CAPYOS_COMPOSITOR_V2_SMOKE)
+  /* Compositor v2 visual & 60 FPS telemetry smoke drives frames inside the loop. */
 #elif defined(CAPYOS_MEDIA_PLAYER_SMOKE)
   (void)media_player_smoke_start();
 #endif
@@ -600,6 +602,14 @@ int desktop_runtime_start(struct shell_context *ctx) {
         desktop_handle_input(&g_desktop, KEY_SUPER, 0);
         continue;
       }
+      if ((uint8_t)ch == KEY_SEARCH) {
+        desktop_handle_input(&g_desktop, KEY_SEARCH, 0);
+        continue;
+      }
+      if ((uint8_t)ch == KEY_WORKSPACES) {
+        desktop_handle_input(&g_desktop, KEY_WORKSPACES, 0);
+        continue;
+      }
       if ((uint8_t)ch == KEY_FORCE_QUIT) {
         struct gui_window *focused = compositor_focused_window();
         uint32_t focused_pid = focused ? focused->gfx_owner_pid : 0u;
@@ -624,17 +634,22 @@ int desktop_runtime_start(struct shell_context *ctx) {
        * PS/2 scan codes and serial VT100 sequences may split the
        * ESC [ <letter> triplet across poll cycles. */
       int esc_resolved = 0;
+      char esc_next = 0;
       for (int retry = 0; retry < 64 && !esc_resolved; retry++) {
-        if (kernel_input_trygetc(&ch)) {
-          if (ch == '[') { escape_state = 2; esc_resolved = 1; }
-          else { escape_state = 0; esc_resolved = 1; }
+        if (kernel_input_trygetc(&esc_next)) {
+          if (esc_next == '[') { escape_state = 2; esc_resolved = 1; }
+          else { escape_state = 0; esc_resolved = 2; }
         }
         if (!esc_resolved) __asm__ volatile("pause");
       }
       if (!esc_resolved) {
-        /* Bare ESC with no follow-up: ignore it (user can close
-         * the desktop via the terminal 'exit' command). */
         escape_state = 0;
+        desktop_handle_input(&g_desktop, 0x1Bu, 0x1B);
+        had_activity = 1;
+      } else if (esc_resolved == 2) {
+        desktop_handle_input(&g_desktop, 0x1Bu, 0x1B);
+        desktop_handle_input(&g_desktop, (uint32_t)(uint8_t)esc_next, esc_next);
+        had_activity = 1;
       }
     }
     if (g_desktop_active) {
@@ -650,13 +665,17 @@ int desktop_runtime_start(struct shell_context *ctx) {
       uint64_t af_paint_t0 = x64_timebase_now_us();
       if (desktop_run_frame(&g_desktop)) had_activity = 1;
       antifreeze_smoke_frame(x64_timebase_now_us() - af_paint_t0);
+#elif defined(CAPYOS_COMPOSITOR_V2_SMOKE)
+      extern void aguas_smoke_tick(struct desktop_session *ds);
+      if (desktop_run_frame(&g_desktop)) had_activity = 1;
+      aguas_smoke_tick(&g_desktop);
 #else
       if (desktop_run_frame(&g_desktop)) had_activity = 1;
 #endif
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
       scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_PAINT);
 #endif
-#if defined(CAPYOS_MEDIA_PLAYER_SMOKE) && !defined(CAPYOS_ANTIFREEZE_SMOKE)
+#if defined(CAPYOS_MEDIA_PLAYER_SMOKE) && !defined(CAPYOS_ANTIFREEZE_SMOKE) && !defined(CAPYOS_COMPOSITOR_V2_SMOKE)
       media_player_smoke_note_frame();
 #endif
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
@@ -746,6 +765,9 @@ int desktop_media_player_smoke_run(void) {
   if (desktop_runtime_start(&shell) != 0) return -1;
 #ifdef CAPYOS_ANTIFREEZE_SMOKE
   return antifreeze_smoke_result();
+#elif defined(CAPYOS_COMPOSITOR_V2_SMOKE)
+  extern int aguas_smoke_result(void);
+  return aguas_smoke_result();
 #else
   return media_player_smoke_result();
 #endif

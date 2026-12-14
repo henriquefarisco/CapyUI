@@ -22,6 +22,8 @@
 #include "apps/media_player.h"
 #include "media_path.h"
 #include "gui/compositor.h"
+#include "gui/compositor_assets_ids.h"
+#include "gui/compositor_v2.h"
 #include "gui/font.h"
 #include "gui/widget.h"
 #include "gui/inline_prompt.h"
@@ -247,6 +249,9 @@ void file_manager_load_path(struct file_manager_app *app, const char *path,
   app->drag_start_y = 0;
   app->external_drag_over = -1;
   rc = vfs_listdir(path, fm_iter_cb, app);
+  if (rc == 0 && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    file_manager_aguas_prepare_thumbs(app);
+  }
   if (rc != 0) {
     fm_set_vfs_status(app,
                       APP_T("Falha ao listar", "List failed",
@@ -603,10 +608,15 @@ void file_manager_open(void) {
   file_manager_cleanup();
   kmemzero(&g_fm, sizeof(g_fm));
 
-  g_fm.window = compositor_create_window("File Manager", 80, 60,
-                                         500 + 120 * (scale - 1),
-                                         400 + 120 * (scale - 1));
+  uint32_t win_w = 500u + 120u * (scale - 1u);
+  uint32_t win_h = 400u + 120u * (scale - 1u);
+  if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    if (win_w < 680u) win_w = 680u;
+    if (win_h < 460u) win_h = 460u;
+  }
+  g_fm.window = compositor_create_window("File Manager", 80, 76, win_w, win_h);
   if (!g_fm.window) return;
+  g_fm.window->app_plaque_id = CAPY_PLAQUE_FILES;
   g_fm.window->bg_color = theme->window_bg;
   g_fm.window->border_color = theme->window_border;
   g_fm.window->user_data = &g_fm;
@@ -644,6 +654,7 @@ void file_manager_handle_click(struct file_manager_app *app, int32_t x, int32_t 
   int rc = 0;
   int32_t toolbar_x = 0, button_w = 0, button_gap = 0;
   if (!app) return;
+  if (file_manager_aguas_handle_click(app, x, y) == 0) return;
   if (app->window) {
     fm_toolbar_layout(app->window->surface.width, &toolbar_x,
                       &button_w, &button_gap);

@@ -1,7 +1,9 @@
 #include "gui/desktop.h"
 #include "gui/desktop_runtime.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include "gui/taskbar.h"
+#include "internal/aguas_shell.h"
 #include "gui/terminal.h"
 #include "gui/font.h"
 #include "gui/event.h"
@@ -174,7 +176,8 @@ int desktop_session_health_snapshot(const struct desktop_session *ds,
   out->cursor_valid = ds->cursor_valid ? 1 : 0;
   out->taskbar_ready = ds->taskbar.window ? 1 : 0;
   out->overlay_active = inline_prompt_is_open() || context_menu_is_open() ||
-                        ds->taskbar.menu_open;
+                        ds->taskbar.menu_open ||
+                        aguas_shell_is_overlay_active();
   out->taskbar_menu_open = ds->taskbar.menu_open ? 1 : 0;
   out->window_manager_drag_active =
       (ds->wm.drag_mode != WM_DRAG_NONE) ? 1 : 0;
@@ -217,12 +220,13 @@ static void desktop_apply_theme(struct desktop_session *ds) {
   const char *theme = NULL;
   const struct gui_theme_palette *palette = NULL;
   if (!ds) return;
-  theme = (ds->settings && ds->settings->theme[0]) ? ds->settings->theme : "capyos";
+  theme = (ds->settings && ds->settings->theme[0]) ? ds->settings->theme : "aguas-claro";
   compositor_apply_theme(theme, ds->screen_w, ds->screen_h);
   palette = compositor_theme();
   ds->wallpaper_color = palette->wallpaper;
   kstrcpy(ds->theme_name, sizeof(ds->theme_name), theme);
   compositor_set_wallpaper(palette->wallpaper);
+  aguas_shell_sync_settings(ds);
   ds->taskbar.bg_color = palette->taskbar_bg;
   ds->taskbar.fg_color = palette->taskbar_fg;
   ds->taskbar.highlight_color = palette->taskbar_highlight;
@@ -495,6 +499,7 @@ void desktop_init(struct desktop_session *ds, uint32_t *fb, uint32_t w,
   taskbar_init(&ds->taskbar, w, h);
   wm_init(&ds->wm, w, h);
   desktop_apply_theme(ds);
+  aguas_shell_init(ds);
 
   /* Etapa UX W7-ish (2026-05-03): wallpaper renderiza os icons da pasta
    * Desktop do user (a la Desktop do W7/Ubuntu). A pasta <home>/Desktop e
@@ -510,13 +515,17 @@ void desktop_init(struct desktop_session *ds, uint32_t *fb, uint32_t w,
      * Desktop/Documents/Personal/Professional and only Desktop belongs on
      * the wallpaper. Fall back to the home root when no user home exists. */
     char desktop_path[160];
-    const char *icons_path = home;
+    const char *icons_path =
+        (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) ? "" : home;
     if (user && user->home[0]) {
       kstrcpy(desktop_path, sizeof(desktop_path), home);
       kbuf_append(desktop_path, sizeof(desktop_path), "/Desktop");
       icons_path = desktop_path;
     }
-    desktop_icons_init(icons_path, TASKBAR_HEIGHT);
+    desktop_icons_init(icons_path,
+                       (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+                           ? (uint32_t)AGUAS_DOCK_SAFE_BOTTOM
+                           : TASKBAR_HEIGHT);
     compositor_set_desktop_callback(desktop_icons_paint);
   }
 
@@ -675,22 +684,21 @@ void desktop_handle_input(struct desktop_session *ds, uint32_t keycode,
   struct gui_window *focused = NULL;
   if (!ds) return;
 
+  if (inline_prompt_is_open()) {
+    if (inline_prompt_handle_key(keycode, ch)) {
+      compositor_invalidate_all();
+      return;
+    }
+  }
+  if (aguas_shell_handle_key(ds, keycode, ch)) {
+    return;
+  }
   if (keycode == KEY_SUPER) {
     if (inline_prompt_is_open()) return;
     if (context_menu_is_open()) context_menu_close();
     taskbar_toggle_menu(&ds->taskbar);
     compositor_invalidate_all();
     return;
-  }
-
-  /* Etapa UX W7-ish (2026-05-03): inline_prompt absorve teclas
-   * antes do dispatch normal (Enter/Esc/Backspace/printable). Util
-   * para Rename/New no desktop_icons + file_manager. */
-  if (inline_prompt_is_open()) {
-    if (inline_prompt_handle_key(keycode, ch)) {
-      compositor_invalidate_all();
-      return;
-    }
   }
   if (desktop_handle_overlay_escape(ds, keycode, ch)) return;
   if (ds->taskbar.menu_open &&
@@ -721,12 +729,15 @@ int desktop_run_frame(struct desktop_session *ds) {
   int work_done = 0;
   if (!ds || !ds->active) return 0;
   if (ds->settings) {
-    const char *theme = ds->settings->theme[0] ? ds->settings->theme : "capyos";
+    const char *theme =
+        ds->settings->theme[0] ? ds->settings->theme : "aguas-claro";
     if (!kstreq(ds->theme_name, theme)) {
       desktop_apply_theme(ds);
       work_done = 1;
     }
+    aguas_shell_sync_settings(ds);
   }
+  aguas_shell_tick(ds);
 
   if (desktop_handle_mouse(ds)) work_done = 1;
   desktop_sample_dispatcher_health(ds);
@@ -782,6 +793,7 @@ int desktop_run_frame(struct desktop_session *ds) {
 
 void desktop_shutdown(struct desktop_session *ds) {
   if (!ds) return;
+  aguas_shell_shutdown(ds);
   compositor_shutdown();
   /* Reset taskbar menu popup pointer (compositor_init will free the surface) */
   ds->taskbar.menu_popup = NULL;

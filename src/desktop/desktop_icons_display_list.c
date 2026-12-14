@@ -1,6 +1,7 @@
 #include "gui/desktop_icons.h"
 #include "gui/font.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include "internal/desktop_icons_internal.h"
 
 #include <stddef.h>
@@ -371,7 +372,9 @@ int desktop_icons_render_display_list(struct gui_surface *s) {
   usable_w = di_dl_usable_width();
   if (compositor_current_render_clip(&damage_clip)) clip = &damage_clip;
   desktop_icons_dl_prepare(&dl);
-  if (desktop_icons_dl_emit_wallpaper(&dl, s, theme) != 0) return -1;
+  if (comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) {
+    if (desktop_icons_dl_emit_wallpaper(&dl, s, theme) != 0) return -1;
+  }
   if (!f || usable_h == 0u) return capyui_display_adapter_render(&dl, s, clip, 0);
   for (uint32_t i = 0u; i < g_di.count; i++) {
     int32_t x = 0;

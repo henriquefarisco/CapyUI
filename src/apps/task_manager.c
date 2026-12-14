@@ -2,6 +2,8 @@
 #include "task_manager_containers.h"
 #include "drivers/timer/pit.h"
 #include "gui/compositor.h"
+#include "gui/compositor_assets_ids.h"
+#include "gui/compositor_v2.h"
 #include "gui/font.h"
 #include "kernel/container.h"
 #include "kernel/process.h"
@@ -30,6 +32,9 @@ static int g_tm_open = 0;
 int task_manager_render_display_list(struct task_manager_app *app);
 void task_manager_display_list_reset(void);
 #endif
+int task_manager_aguas_paint(struct task_manager_app *app);
+int task_manager_aguas_handle_mouse(struct task_manager_app *app, int32_t x,
+                                    int32_t y);
 
 static void itoa_simple(int v, char *buf, int buflen) {
   int p = 0;
@@ -409,6 +414,7 @@ static void task_manager_window_mouse(struct gui_window *win, int32_t x, int32_t
                                       uint8_t buttons) {
   if (!win || !win->user_data || !(buttons & 1)) return;
   struct task_manager_app *app = (struct task_manager_app *)win->user_data;
+  if (task_manager_aguas_handle_mouse(app, x, y) == 0) return;
   int32_t footer_y = (int32_t)(win->frame.height - 22);
 
   /* Tab strip at the top: switch view. */
@@ -483,10 +489,15 @@ void task_manager_open(void) {
   task_manager_cleanup();
   kmemzero(&g_tm, sizeof(g_tm));
 
-  g_tm.window = compositor_create_window("Task Manager", 150, 100,
-                                         450 + 120 * (scale - 1),
-                                         350 + 100 * (scale - 1));
+  uint32_t win_w = 450u + 120u * (scale - 1u);
+  uint32_t win_h = 350u + 100u * (scale - 1u);
+  if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    if (win_w < 620u) win_w = 620u;
+    if (win_h < 440u) win_h = 440u;
+  }
+  g_tm.window = compositor_create_window("Task Manager", 150, 96, win_w, win_h);
   if (!g_tm.window) return;
+  g_tm.window->app_plaque_id = CAPY_PLAQUE_TASKS;
   g_tm.window->bg_color = theme->window_bg;
   g_tm.window->border_color = theme->window_border;
   g_tm.window->user_data = &g_tm;
@@ -776,6 +787,7 @@ static void task_manager_paint_footer(struct task_manager_app *app,
 
 void task_manager_paint(struct task_manager_app *app) {
   if (!app || !app->window) return;
+  if (task_manager_aguas_paint(app) == 0) return;
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
   if (task_manager_render_display_list(app) == 0) return;
 #endif

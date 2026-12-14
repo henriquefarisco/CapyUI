@@ -107,6 +107,10 @@ int fm_drop_target_dir_at(struct file_manager_app *app, int32_t screen_x,
 
 void file_manager_load_path(struct file_manager_app *app, const char *path,
                             int preserve_status);
+int file_manager_aguas_paint(struct file_manager_app *app);
+int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
+                                    int32_t y);
+void file_manager_aguas_prepare_thumbs(struct file_manager_app *app);
 void file_manager_navigate_back(struct file_manager_app *app);
 void file_manager_navigate_up(struct file_manager_app *app);
 void file_manager_cleanup(void);

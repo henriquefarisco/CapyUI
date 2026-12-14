@@ -17,6 +17,7 @@
 #include "gui/desktop_icons.h"
 #include "internal/desktop_icons_internal.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include "lang/app_language.h"
 #include "lang/localization.h"
 #include "gui/font.h"
@@ -322,9 +323,12 @@ static void di_draw_wallpaper(struct gui_surface *s,
 
 static uint32_t di_rows_per_column(void) {
   uint32_t usable_h = di_usable_height();
+  uint32_t pad_top = (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+                         ? 46u
+                         : DESKTOP_ICON_PAD_TOP;
   uint32_t rows = 1;
-  if (usable_h > DESKTOP_ICON_PAD_TOP) {
-    rows = (usable_h - DESKTOP_ICON_PAD_TOP) / DESKTOP_ICON_CELL_H;
+  if (usable_h > pad_top) {
+    rows = (usable_h - pad_top) / DESKTOP_ICON_CELL_H;
   }
   return rows ? rows : 1;
 }
@@ -332,10 +336,13 @@ static uint32_t di_rows_per_column(void) {
 /* Calcula a posicao (px, py) do icone idx no grid responsivo. */
 void di_icon_position(uint32_t idx, int32_t *out_x, int32_t *out_y) {
   uint32_t rows = di_rows_per_column();
+  uint32_t pad_top = (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+                         ? 46u
+                         : DESKTOP_ICON_PAD_TOP;
   uint32_t col = idx / rows;
   uint32_t row = idx % rows;
   *out_x = (int32_t)(DESKTOP_ICON_PAD_LEFT + col * DESKTOP_ICON_CELL_W);
-  *out_y = (int32_t)(DESKTOP_ICON_PAD_TOP + row * DESKTOP_ICON_CELL_H);
+  *out_y = (int32_t)(pad_top + row * DESKTOP_ICON_CELL_H);
 }
 
 /* Detecta se um arquivo .txt/.md (heuristic case-insensitive). */
@@ -392,7 +399,9 @@ void desktop_icons_paint(struct gui_surface *s) {
   const struct font *f = font_default();
   uint32_t usable_h = di_usable_height();
   uint32_t usable_w = di_usable_width();
-  di_draw_wallpaper(s, theme);
+  if (comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) {
+    di_draw_wallpaper(s, theme);
+  }
   if (!f || !theme || usable_h == 0u) return;
 
   for (uint32_t i = 0; i < g_di.count; i++) {

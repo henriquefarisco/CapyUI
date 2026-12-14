@@ -3,6 +3,8 @@
 #include "audio/audio_service.h"
 #include "fs/vfs.h"
 #include "gui/compositor.h"
+#include "gui/compositor_assets_ids.h"
+#include "gui/compositor_v2.h"
 #include "gui/font.h"
 #include "gui/inline_prompt.h"
 #include "lang/app_language.h"
@@ -68,7 +70,129 @@ static const char *mp_basename(const char *path) {
     return base;
 }
 
+static int mp_paint_aguas(struct gui_window *win) {
+    const struct gui_theme_v2 *t2 = comp2_theme();
+    struct audio_service_status audio;
+    uint32_t sw, sh;
+    int playing = 0;
+    uint32_t vol_pct = 80u;
+    if (!win || t2->shell_mode != CAPY_SHELL_AGUAS || win->surface.width < 360u) {
+        return -1;
+    }
+    sw = win->surface.width;
+    sh = win->surface.height;
+    if (audio_service_get_status(&audio) == 0) {
+        playing = (audio.playing && audio.active_app_id == MEDIA_PLAYER_APP_ID &&
+                   audio.playback_id == g_media.playback_id) ? 1 : 0;
+        vol_pct = (uint32_t)((audio.global_volume + 5u) / 10u);
+        if (vol_pct > 100u) vol_pct = 100u;
+    }
+
+    {
+        struct gui_rect bg = {0, 0, sw, sh};
+        comp2_fill_rect_alpha(&win->surface, NULL, &bg, t2->card_bg, 255u);
+    }
+
+    /* Left Now-Playing card */
+    {
+        uint32_t lc_w = sw > 520u ? 268u : (sw / 2u - 20u);
+        struct gui_rect card = {16, 16, lc_w, sh - 32u};
+        struct gui_rect bar_bg = {card.x + 16, card.y + 162, lc_w - 32u, 6u};
+        uint32_t fill_w = (bar_bg.width * (g_media.progress > 100u ? 100u : g_media.progress)) / 100u;
+        struct gui_rect bar_fg = {bar_bg.x, bar_bg.y, fill_w, 6u};
+        const char *track = (g_media.selected >= 0 && (size_t)g_media.selected < g_media.count)
+                                ? mp_basename(g_media.queue[g_media.selected])
+                                : "Nenhuma faixa";
+        comp2_fill_rounded_rect(&win->surface, NULL, &card, 16u, t2->sidebar_bg, 255u);
+        comp2_stroke_rounded_rect(&win->surface, NULL, &card, 16u, 1u, t2->border_subtle, 180u);
+        comp2_draw_app_plaque(&win->surface, NULL, card.x + 16, card.y + 16, 56u, CAPY_PLAQUE_MEDIA, 255u);
+        comp2_draw_text_ellipsized(&win->surface, NULL, card.x + 84, card.y + 22,
+                                   lc_w - 100u, CAPY_FONT_HEADING, track, t2->text_primary, 255u);
+        comp2_draw_text_ellipsized(&win->surface, NULL, card.x + 84, card.y + 46,
+                                   lc_w - 100u, CAPY_FONT_CAPTION,
+                                   playing ? "Reproduzindo · 48 kHz" : g_media.status,
+                                   playing ? t2->accent : t2->text_secondary, 255u);
+
+        /* 12-bar PCM visualizer */
+        for (int b = 0; b < 12; ++b) {
+            uint32_t peak = (b & 1) ? g_media.level_right : g_media.level_left;
+            if (t2->reduce_motion) peak = playing ? 16000u : 2048u;
+            uint32_t h_bar = 6u + (uint32_t)((uint64_t)peak * 38u / 32768u);
+            if (!playing && !t2->reduce_motion) h_bar = 8u + (uint32_t)((b % 3) * 4);
+            if (h_bar > 46u) h_bar = 46u;
+            struct gui_rect br = {card.x + 18 + b * 18, card.y + 138 - (int32_t)h_bar, 10u, h_bar};
+            comp2_fill_rounded_rect(&win->surface, NULL, &br, 4u, t2->accent, playing ? 255u : 120u);
+        }
+
+        comp2_fill_rounded_rect(&win->surface, NULL, &bar_bg, 3u, t2->card_bg, 255u);
+        if (fill_w > 0u) comp2_fill_rounded_rect(&win->surface, NULL, &bar_fg, 3u, t2->accent, 255u);
+
+        /* Circular controls: Prev, Play/Pause, Next, Vol-, Vol+ */
+        {
+            struct gui_rect b_play = {card.x + (int32_t)lc_w / 2 - 22, card.y + 184, 44u, 44u};
+            struct gui_rect b_stop = {b_play.x - 52, card.y + 190, 34u, 34u};
+            struct gui_rect b_tone = {b_play.x + 62, card.y + 190, 34u, 34u};
+            comp2_fill_rounded_rect(&win->surface, NULL, &b_stop, 17u, t2->card_bg, 255u);
+            comp2_draw_icon(&win->surface, NULL, b_stop.x + 9, b_stop.y + 9, 16u,
+                            CAPY_ICON_SKIP_PREVIOUS, t2->text_primary, 255u);
+            comp2_fill_rounded_rect(&win->surface, NULL, &b_play, 22u, t2->accent, 255u);
+            comp2_draw_icon(&win->surface, NULL, b_play.x + 13, b_play.y + 13, 18u,
+                            playing ? CAPY_ICON_PAUSE : CAPY_ICON_PLAY, 0x00FFFFFFu, 255u);
+            comp2_fill_rounded_rect(&win->surface, NULL, &b_tone, 17u, t2->card_bg, 255u);
+            comp2_draw_icon(&win->surface, NULL, b_tone.x + 9, b_tone.y + 9, 16u,
+                            CAPY_ICON_SKIP_NEXT, t2->text_primary, 255u);
+        }
+
+        /* Volume bar + Add button */
+        {
+            struct gui_rect vm = {card.x + 16, card.y + 246, 36u, 28u};
+            struct gui_rect vp = {card.x + (int32_t)lc_w - 52, card.y + 246, 36u, 28u};
+            struct gui_rect vtr = {vm.x + 44, card.y + 256, lc_w - 128u, 8u};
+            struct gui_rect vfg = {vtr.x, vtr.y, (vtr.width * vol_pct) / 100u, 8u};
+            struct gui_rect add_b = {card.x + 16, card.y + (int32_t)card.height - 46,
+                                     lc_w - 32u, 32u};
+            comp2_fill_rounded_rect(&win->surface, NULL, &vm, 8u, t2->card_bg, 255u);
+            comp2_draw_text(&win->surface, NULL, vm.x + 14, vm.y + 6, CAPY_FONT_BODY, "-", t2->text_primary, 255u);
+            comp2_fill_rounded_rect(&win->surface, NULL, &vtr, 4u, t2->card_bg, 255u);
+            comp2_fill_rounded_rect(&win->surface, NULL, &vfg, 4u, t2->accent, 255u);
+            comp2_fill_rounded_rect(&win->surface, NULL, &vp, 8u, t2->card_bg, 255u);
+            comp2_draw_text(&win->surface, NULL, vp.x + 13, vp.y + 6, CAPY_FONT_BODY, "+", t2->text_primary, 255u);
+
+            comp2_fill_rounded_rect(&win->surface, NULL, &add_b, 9u, t2->card_bg, 255u);
+            comp2_stroke_rounded_rect(&win->surface, NULL, &add_b, 9u, 1u, t2->border_subtle, 180u);
+            comp2_draw_text(&win->surface, NULL, add_b.x + 18, add_b.y + 8, CAPY_FONT_BODY,
+                            "Adicionar WAV/OGG...", t2->text_primary, 255u);
+        }
+    }
+
+    /* Right "A seguir" queue panel */
+    {
+        int32_t qx = (sw > 520u ? 268 : (int32_t)(sw / 2u - 20u)) + 28;
+        uint32_t qw = sw > (uint32_t)(qx + 16) ? sw - (uint32_t)(qx + 16) : 120u;
+        struct gui_rect qpanel = {qx, 16, qw, sh - 32u};
+        comp2_fill_rounded_rect(&win->surface, NULL, &qpanel, 16u, t2->sidebar_bg, 255u);
+        comp2_stroke_rounded_rect(&win->surface, NULL, &qpanel, 16u, 1u, t2->border_subtle, 180u);
+        comp2_draw_text(&win->surface, NULL, qx + 14, 30, CAPY_FONT_HEADING,
+                        "A seguir", t2->text_primary, 255u);
+        for (size_t i = 0; i < g_media.count; ++i) {
+            int32_t ry = 60 + (int32_t)i * 36;
+            struct gui_rect rr = {qx + 10, ry, qw - 20u, 32u};
+            int sel = ((int)i == g_media.selected);
+            if (ry + 36 > (int32_t)sh - 20) break;
+            comp2_fill_rounded_rect(&win->surface, NULL, &rr, 9u,
+                                    sel ? t2->selection_bg : t2->card_bg, 255u);
+            comp2_draw_icon(&win->surface, NULL, rr.x + 10, rr.y + 8, 16u, CAPY_ICON_MUSIC,
+                            sel ? t2->accent : t2->text_secondary, 255u);
+            comp2_draw_text_ellipsized(&win->surface, NULL, rr.x + 32, rr.y + 8,
+                                       qw - 60u, CAPY_FONT_BODY, mp_basename(g_media.queue[i]),
+                                       sel ? t2->selection_fg : t2->text_primary, 255u);
+        }
+    }
+    return 0;
+}
+
 static void mp_paint(struct gui_window *win) {
+    if (mp_paint_aguas(win) == 0) return;
     const struct gui_theme_palette *theme = compositor_theme();
     const struct font *font = font_default();
     struct audio_service_status audio;
@@ -265,6 +389,57 @@ static void mp_prompt_submit(const char *text, void *ctx) {
 static void mp_mouse(struct gui_window *win, int32_t x, int32_t y,
                      uint8_t buttons) {
     if (!win || !(buttons & 1u)) return;
+    if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS && win->surface.width >= 360u) {
+        uint32_t sw = win->surface.width;
+        uint32_t lc_w = sw > 520u ? 268u : (sw / 2u - 20u);
+        int32_t qx = (int32_t)lc_w + 28;
+        int32_t play_x = 16 + (int32_t)lc_w / 2 - 22;
+        if (x >= qx) {
+            if (y >= 60) {
+                int idx = (y - 60) / 36;
+                if (idx >= 0 && (size_t)idx < g_media.count) {
+                    int same = (g_media.selected == idx);
+                    g_media.selected = idx;
+                    if (same) (void)mp_play_selected();
+                    compositor_invalidate(win->id);
+                }
+            }
+            return;
+        }
+        if (y >= 200 && y < 248) {
+            if (x >= play_x - 52 && x < play_x - 18) {
+                mp_stop_owned();
+                if (g_media.selected > 0) g_media.selected--;
+                (void)mp_play_selected();
+            } else if (x >= play_x && x < play_x + 44) {
+                struct audio_service_status audio;
+                if (audio_service_get_status(&audio) == 0 && audio.playing &&
+                    audio.active_app_id == MEDIA_PLAYER_APP_ID) {
+                    mp_stop_owned();
+                    mp_set_status("Pausado");
+                } else {
+                    (void)mp_play_selected();
+                }
+            } else if (x >= play_x + 62 && x < play_x + 96) {
+                if ((size_t)(g_media.selected + 1) < g_media.count) g_media.selected++;
+                (void)mp_play_selected();
+            }
+        } else if (y >= 262 && y < 290) {
+            if (x >= 32 && x < 72) {
+                g_media.volume = g_media.volume >= 100u ? g_media.volume - 100u : 0u;
+                (void)audio_service_set_global_volume(g_media.volume);
+            } else if (x >= 16 + (int32_t)lc_w - 52 && x < 16 + (int32_t)lc_w - 16) {
+                g_media.volume = g_media.volume <= 900u ? g_media.volume + 100u : 1000u;
+                (void)audio_service_set_global_volume(g_media.volume);
+            }
+        } else if (y >= (int32_t)win->surface.height - 62) {
+            inline_prompt_show(mp_t("Caminho WAV/OGG:", "WAV/OGG path:", "Ruta WAV/OGG:"),
+                               "", win->frame.x + 20, win->frame.y + 150,
+                               mp_prompt_submit, 0);
+        }
+        compositor_invalidate(win->id);
+        return;
+    }
     if (y >= 35 && y < 35 + (int32_t)g_media.count * 26) {
         g_media.selected = (y - 35) / 26;
     } else if (y >= 262 && y < 290) {
@@ -333,8 +508,12 @@ void media_player_open(void) {
         }
         if (g_media.count) g_media.selected = 0;
     }
-    g_media.window = compositor_create_window("Media Player", 120, 80, 540, 390);
+    g_media.window = compositor_create_window(
+        "Media Player", 120, 84,
+        (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) ? 580u : 540u,
+        (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) ? 410u : 390u);
     if (!g_media.window) return;
+    g_media.window->app_plaque_id = CAPY_PLAQUE_MEDIA;
     g_media.window->user_data = &g_media;
     g_media.window->on_paint = mp_paint;
     g_media.window->on_mouse = mp_mouse;
