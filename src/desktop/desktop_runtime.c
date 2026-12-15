@@ -455,6 +455,7 @@ int desktop_runtime_start(struct shell_context *ctx) {
   uint32_t pitch = kernel_desktop_get_pitch();
   if (!fb || w == 0 || h == 0) { fbcon_print("Error: no framebuffer.\n"); return -1; }
 
+  fbcon_set_visual_muted(1);
   mouse_ps2_init();
   g_desktop_gui_session_smoke_announced = 0;
   g_desktop_mouse_events_smoke_announced = 0;
@@ -469,6 +470,7 @@ int desktop_runtime_start(struct shell_context *ctx) {
   desktop_init(&g_desktop, fb, w, h, pitch, ctx ? ctx->settings : NULL);
   desktop_open_terminal(&g_desktop);
   if (desktop_scheduler_adopt_current() != 0) {
+    fbcon_set_visual_muted(0);
     fbcon_print("Error: desktop scheduler unavailable.\n");
     desktop_shutdown(&g_desktop);
     g_desktop_shell_ctx = NULL;
@@ -725,14 +727,22 @@ int desktop_runtime_start(struct shell_context *ctx) {
   if (g_desktop_task) {
     g_desktop_task->priority = saved_priority;
   }
-  fbcon_set_visual_muted(0);
+  int keep_gui_muted = (ctx && shell_context_should_logout(ctx) &&
+                        !g_reboot_requested && !g_shutdown_requested)
+                           ? 1
+                           : 0;
+  if (!keep_gui_muted) {
+    fbcon_set_visual_muted(0);
+  }
   fbcon_print("[desktop] session stopped\n");
   g_desktop_active = 0;
   g_desktop_stop_pending = 0;
   g_desktop_shell_ctx = NULL;
   session_set_active(previous_session);
 
-  fbcon_clear_view();
+  if (!keep_gui_muted) {
+    fbcon_clear_view();
+  }
 
   if (g_reboot_requested) {
     g_reboot_requested = 0;
