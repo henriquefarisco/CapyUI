@@ -319,6 +319,22 @@ void kernel_request_shutdown(void) {
   g_shutdown_requested = 1;
 }
 
+int desktop_request_reboot(void) {
+  if (!g_desktop_active) return -1;
+  g_shutdown_requested = 0;
+  kernel_request_reboot();
+  desktop_stop();
+  return 0;
+}
+
+int desktop_request_shutdown(void) {
+  if (!g_desktop_active) return -1;
+  g_reboot_requested = 0;
+  kernel_request_shutdown();
+  desktop_stop();
+  return 0;
+}
+
 static inline void desktop_idle_wait_cpu(void) {
   uint64_t start = pit_ticks();
   uint32_t spins = 0;

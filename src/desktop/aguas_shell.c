@@ -55,7 +55,11 @@ void aguas_draw_glass_panel(struct gui_surface *s, const struct gui_rect *rect,
   if (!t2->reduce_transparency && !t2->max_performance) {
     uint32_t blur_r = radius > 12u ? 12u : radius;
     comp2_backdrop_blur_region(s, clip, rect, blur_r, t2->glass_tint, alpha,
-                               t2->border_subtle, 180u, radius);
+                               0u, 0u, radius);
+    comp2_draw_glass_rim(s, clip, rect, radius,
+                         t2->dark_mode ? 0x006CE0DCu : 0x00F2FCFCu,
+                         t2->dark_mode ? 155u : 205u,
+                         t2->dark_mode ? 54u : 132u);
   } else {
     comp2_fill_rounded_rect(s, clip, rect, radius, t2->panel_bg, 255u);
     comp2_stroke_rounded_rect(s, clip, rect, radius, 1u, t2->border_subtle,
@@ -165,15 +169,11 @@ void aguas_shell_trigger_logout(void) {
 }
 
 void aguas_shell_trigger_reboot(void) {
-  extern void kernel_request_reboot(void);
-  desktop_stop();
-  kernel_request_reboot();
+  (void)desktop_request_reboot();
 }
 
 void aguas_shell_trigger_shutdown(void) {
-  extern void kernel_request_shutdown(void);
-  desktop_stop();
-  kernel_request_shutdown();
+  (void)desktop_request_shutdown();
 }
 
 static void aguas_invalidate_overlay_kind(enum aguas_overlay_kind kind) {
@@ -195,7 +195,9 @@ static void aguas_invalidate_overlay_kind(enum aguas_overlay_kind kind) {
     return;
   }
   if (kind == AGUAS_OV_CAPY_MENU || kind == AGUAS_OV_MENUBAR_DROP) {
-    r = (struct gui_rect){0, 0, 620u, 460u};
+    uint32_t iw = sw < 700u ? sw : 700u;
+    uint32_t ih = sh < 460u ? sh : 460u;
+    r = (struct gui_rect){0, 0, iw, ih};
     compositor_invalidate_desktop_rect(&r);
     return;
   }
@@ -217,6 +219,11 @@ void aguas_shell_close_overlays(void) {
   g_aguas.aplicativos_open = 0;
   g_aguas.hover_menu_row = -1;
   g_aguas.hover_app_grid_idx = -1;
+  g_aguas.aplicativos_leave_us = 0u;
+  g_aguas.power_menu_open = 0;
+  g_aguas.power_menu_pinned = 0;
+  g_aguas.hover_power_row = -1;
+  g_aguas.power_menu_leave_us = 0u;
   g_aguas.dock_preview_open = 0;
   g_aguas.dock_preview_idx = -1;
   g_aguas.dock_context_idx = -1;
@@ -249,6 +256,11 @@ void aguas_shell_open_overlay(enum aguas_overlay_kind kind) {
   g_aguas.aplicativos_open = 0;
   g_aguas.hover_menu_row = -1;
   g_aguas.hover_app_grid_idx = -1;
+  g_aguas.aplicativos_leave_us = 0u;
+  g_aguas.power_menu_open = 0;
+  g_aguas.power_menu_pinned = 0;
+  g_aguas.hover_power_row = -1;
+  g_aguas.power_menu_leave_us = 0u;
   g_aguas.cc_power_open = 0;
   if (kind != AGUAS_OV_MENUBAR_DROP) g_aguas.active_menubar_menu = -1;
   g_aguas.overlay = kind;
@@ -329,6 +341,7 @@ void aguas_shell_init(struct desktop_session *ds) {
   g_aguas.hover_menubar_item = -1;
   g_aguas.hover_menu_row = -1;
   g_aguas.hover_app_grid_idx = -1;
+  g_aguas.hover_power_row = -1;
   g_aguas.dock_hover_idx = -1;
   g_aguas.dock_hover_slot = -1;
   g_aguas.dock_press_plaque = -1;
@@ -379,6 +392,16 @@ void aguas_shell_tick(struct desktop_session *ds) {
       now_us - g_aguas.aplicativos_leave_us >= 260000ULL) {
     g_aguas.aplicativos_open = 0;
     g_aguas.aplicativos_leave_us = 0u;
+    compositor_invalidate_all();
+  }
+
+  /* Close hover-opened (unpinned) Power popover if cursor left corridor for 260 ms. */
+  if (g_aguas.overlay == AGUAS_OV_CAPY_MENU && g_aguas.power_menu_open &&
+      !g_aguas.power_menu_pinned && g_aguas.power_menu_leave_us != 0u &&
+      now_us - g_aguas.power_menu_leave_us >= 260000ULL) {
+    g_aguas.power_menu_open = 0;
+    g_aguas.hover_power_row = -1;
+    g_aguas.power_menu_leave_us = 0u;
     compositor_invalidate_all();
   }
 

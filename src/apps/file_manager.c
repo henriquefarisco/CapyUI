@@ -43,6 +43,15 @@ int g_fm_open = 0;
 char g_fm_delete_path[FM_PATH_MAX];
 uint16_t g_fm_delete_mode;
 
+#define FM_HIST_MAX 16
+static char g_fm_hist[FM_HIST_MAX][FM_PATH_MAX];
+static int g_fm_hist_len = 0;
+static int g_fm_hist_pos = -1;
+
+void file_manager_navigate_forward(struct file_manager_app *app);
+int file_manager_can_go_back(const struct file_manager_app *app);
+int file_manager_can_go_forward(void);
+
 /* ── forward decls for window callbacks defined below ────────────────── */
 
 static int fm_iter_cb(const char *name, uint16_t mode, void *ctx);
@@ -513,6 +522,8 @@ const char *fm_initial_path(void) {
 void file_manager_cleanup(void) {
   g_fm.window = NULL;
   g_fm_open = 0;
+  g_fm_hist_len = 0;
+  g_fm_hist_pos = -1;
   file_manager_display_list_reset();
 }
 
@@ -601,8 +612,39 @@ static void file_manager_window_scroll(struct gui_window *win, int32_t delta) {
     app->scroll_offset = (app->entry_count > 0) ? app->entry_count - 1 : 0;
   if (app->scroll_offset < 0)
     app->scroll_offset = 0;
-  if (app->scroll_offset != old_offset)
-    fm_invalidate_list_area(app);
+  if (app->scroll_offset != old_offset) {
+    if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+      compositor_invalidate(app->window->id);
+    } else {
+      fm_invalidate_list_area(app);
+    }
+  }
+}
+
+static void fm_hist_push(const char *path) {
+  if (!path || !path[0]) return;
+  if (g_fm_hist_pos >= 0 && g_fm_hist_pos < g_fm_hist_len &&
+      kstreq(g_fm_hist[g_fm_hist_pos], path)) {
+    return;
+  }
+  g_fm_hist_len = g_fm_hist_pos + 1;
+  if (g_fm_hist_len >= FM_HIST_MAX) {
+    for (int i = 1; i < FM_HIST_MAX; ++i) {
+      kstrcpy(g_fm_hist[i - 1], FM_PATH_MAX, g_fm_hist[i]);
+    }
+    g_fm_hist_len = FM_HIST_MAX - 1;
+  }
+  kstrcpy(g_fm_hist[g_fm_hist_len], FM_PATH_MAX, path);
+  g_fm_hist_pos = g_fm_hist_len;
+  g_fm_hist_len++;
+}
+
+int file_manager_can_go_back(const struct file_manager_app *app) {
+  return (g_fm_hist_pos > 0) || (app && app->previous_path[0] != '\0');
+}
+
+int file_manager_can_go_forward(void) {
+  return (g_fm_hist_pos >= 0 && g_fm_hist_pos + 1 < g_fm_hist_len) ? 1 : 0;
 }
 
 void file_manager_navigate(struct file_manager_app *app, const char *path) {
@@ -619,17 +661,32 @@ void file_manager_navigate(struct file_manager_app *app, const char *path) {
   if (app->current_path[0] && !kstreq(app->current_path, path)) {
     kstrcpy(app->previous_path, FM_PATH_MAX, app->current_path);
   }
+  fm_hist_push(path);
   file_manager_load_path(app, path, 0);
 }
 
 void file_manager_navigate_back(struct file_manager_app *app) {
   char target[FM_PATH_MAX];
   char current[FM_PATH_MAX];
-  if (!app || !app->previous_path[0]) return;
+  if (!app) return;
+  if (g_fm_hist_pos > 0) {
+    kstrcpy(app->previous_path, FM_PATH_MAX, app->current_path);
+    g_fm_hist_pos--;
+    file_manager_load_path(app, g_fm_hist[g_fm_hist_pos], 0);
+    return;
+  }
+  if (!app->previous_path[0]) return;
   kstrcpy(current, FM_PATH_MAX, app->current_path);
   kstrcpy(target, FM_PATH_MAX, app->previous_path);
   file_manager_load_path(app, target, 0);
   kstrcpy(app->previous_path, FM_PATH_MAX, current);
+}
+
+void file_manager_navigate_forward(struct file_manager_app *app) {
+  if (!app || !file_manager_can_go_forward()) return;
+  kstrcpy(app->previous_path, FM_PATH_MAX, app->current_path);
+  g_fm_hist_pos++;
+  file_manager_load_path(app, g_fm_hist[g_fm_hist_pos], 0);
 }
 
 void file_manager_navigate_up(struct file_manager_app *app) {
@@ -673,12 +730,15 @@ void file_manager_open(void) {
   uint32_t win_w = 500u + 120u * (scale - 1u);
   uint32_t win_h = 400u + 120u * (scale - 1u);
   if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
-    if (win_w < 680u) win_w = 680u;
-    if (win_h < 460u) win_h = 460u;
+    if (win_w < 740u) win_w = 740u;
+    if (win_h < 472u) win_h = 472u;
   }
   g_fm.window = compositor_create_window("File Manager", 80, 76, win_w, win_h);
   if (!g_fm.window) return;
   g_fm.window->app_plaque_id = CAPY_PLAQUE_FILES;
+  g_fm.window->glass_style =
+      (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) ? CAPY_GLASS_LIGHT
+                                                      : CAPY_GLASS_NONE;
   g_fm.window->bg_color = theme->window_bg;
   g_fm.window->border_color = theme->window_border;
   g_fm.window->user_data = &g_fm;

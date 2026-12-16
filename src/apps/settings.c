@@ -270,12 +270,15 @@ void settings_open(void) {
   kmemzero(&g_settings, sizeof(g_settings));
 
   if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
-    if (width < 640u) width = 640u;
-    if (height < 460u) height = 460u;
+    if (width < 664u) width = 664u;
+    if (height < 480u) height = 480u;
   }
   g_settings.window = compositor_create_window("Settings", 100, 76, width, height);
   if (!g_settings.window) return;
   g_settings.window->app_plaque_id = CAPY_PLAQUE_SETTINGS;
+  g_settings.window->glass_style =
+      (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) ? CAPY_GLASS_LIGHT
+                                                      : CAPY_GLASS_NONE;
   g_settings.window->bg_color = theme->window_bg;
   g_settings.window->border_color = theme->window_border;
   g_settings.window->user_data = &g_settings;

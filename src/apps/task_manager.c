@@ -507,6 +507,9 @@ void task_manager_open(void) {
   g_tm.window = compositor_create_window("Task Manager", 150, 96, win_w, win_h);
   if (!g_tm.window) return;
   g_tm.window->app_plaque_id = CAPY_PLAQUE_TASKS;
+  g_tm.window->glass_style =
+      (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) ? CAPY_GLASS_LIGHT
+                                                      : CAPY_GLASS_NONE;
   g_tm.window->bg_color = theme->window_bg;
   g_tm.window->border_color = theme->window_border;
   g_tm.window->user_data = &g_tm;

@@ -8,12 +8,13 @@
 #include <stddef.h>
 
 #define DOCK_PLAQUE_BASE 48
-#define DOCK_PLAQUE_MAX  68
-#define DOCK_GAP 6
+#define DOCK_PLAQUE_MAX  66
+#define DOCK_GAP 8
 #define DOCK_DIVIDER_GAP 12
-#define DOCK_PAD_X 14
+#define DOCK_PAD_X 16
+#define DOCK_RADIUS 26u
 #define DOCK_MAX_ITEMS 12
-#define DOCK_CTX_W 216u
+#define DOCK_CTX_W 220u
 #define DOCK_CTX_ROWS 7
 
 extern struct system_settings g_shell_settings;
@@ -256,6 +257,30 @@ int aguas_dock_icon_at(int32_t x, int32_t y) {
   return (int)p;
 }
 
+static int dock_intersect_rect(const struct gui_rect *a,
+                               const struct gui_rect *b,
+                               struct gui_rect *out) {
+  if (!b || !out || b->width == 0u || b->height == 0u) return 0;
+  if (!a) {
+    *out = *b;
+    return 1;
+  }
+  int32_t x0 = a->x > b->x ? a->x : b->x;
+  int32_t y0 = a->y > b->y ? a->y : b->y;
+  int32_t ax1 = a->x + (int32_t)a->width;
+  int32_t ay1 = a->y + (int32_t)a->height;
+  int32_t bx1 = b->x + (int32_t)b->width;
+  int32_t by1 = b->y + (int32_t)b->height;
+  int32_t x1 = ax1 < bx1 ? ax1 : bx1;
+  int32_t y1 = ay1 < by1 ? ay1 : by1;
+  if (x0 >= x1 || y0 >= y1) return 0;
+  out->x = x0;
+  out->y = y0;
+  out->width = (uint32_t)(x1 - x0);
+  out->height = (uint32_t)(y1 - y0);
+  return 1;
+}
+
 void aguas_dock_paint(struct gui_surface *s) {
   const struct gui_theme_v2 *t2 = comp2_theme();
   const struct gui_rect *clip = comp2_render_clip();
@@ -264,80 +289,175 @@ void aguas_dock_paint(struct gui_surface *s) {
   uint8_t plaques[DOCK_MAX_ITEMS];
   struct gui_rect dock;
   struct gui_rect slots[DOCK_MAX_ITEMS];
+  struct gui_rect hover_sr = {0, 0, 0u, 0u};
+  int hover_pid = -1;
   int count = 0;
   int pinned_n = 0;
   int div_slot = -1;
+  int opaque = (t2->reduce_transparency || t2->max_performance) ? 1 : 0;
+  int default_teal = (t2->accent == 0u || t2->accent == 0x00006B60u ||
+                      t2->accent == 0x0066EDD2u || t2->accent == 0x000D8A74u);
+  uint32_t active_ring = default_teal ? 0x0064F7D9u
+                                      : comp2_adjust_brightness(t2->accent, 145u);
+  uint32_t active_halo = default_teal ? 0x002FA27Cu : t2->accent;
 
   dock_compute_layout(plaques, &count, &pinned_n, &div_slot, &dock, slots);
   (void)pinned_n;
-  if (!t2->reduce_transparency && !t2->max_performance) {
-    comp2_draw_shadow(s, clip, &dock, 22u, 6, 14u, t2->shadow_rgb,
-                      t2->dark_mode ? 88u : 56u);
+  if (!opaque) {
+    struct gui_rect inner = {dock.x + 1, dock.y + 1,
+                             dock.width > 2u ? dock.width - 2u : dock.width,
+                             dock.height > 2u ? dock.height - 2u : dock.height};
+    struct gui_rect gloss = {dock.x + 3, dock.y + 2,
+                             dock.width > 6u ? dock.width - 6u : dock.width,
+                             18u};
+    struct gui_rect top_band = {dock.x, dock.y, dock.width, 18u};
+    struct gui_rect top_clip;
+
+    comp2_draw_shadow(s, clip, &dock, DOCK_RADIUS, 6, 10u, 0x00020B12u,
+                      t2->dark_mode ? 105u : 95u);
     comp2_backdrop_blur_region(
         s, clip, &dock, 12u,
-        t2->dark_mode ? 0x000B1422u : 0x0013252Eu,
-        t2->dark_mode ? 168u : 148u,
-        0x00FFFFFFu, t2->dark_mode ? 64u : 92u, 22u);
+        t2->dark_mode ? 0x000A1620u : 0x000E1F28u,
+        t2->dark_mode ? 184u : 176u, 0u, 0u, DOCK_RADIUS);
+    comp2_fill_rounded_rect(s, clip, &gloss, 18u, 0x00FFFFFFu, 14u);
+    comp2_stroke_rounded_rect(s, clip, &inner, DOCK_RADIUS - 1u, 1u,
+                              0x00FFFFFFu, 28u);
+    comp2_draw_glass_rim(s, clip, &dock, DOCK_RADIUS, 0x00CBEAE6u,
+                         t2->dark_mode ? 136u : 148u, 52u);
+    if (dock_intersect_rect(clip, &top_band, &top_clip)) {
+      comp2_stroke_rounded_rect(s, &top_clip, &dock, DOCK_RADIUS, 1u,
+                                0x00F0FCFAu, 68u);
+      comp2_stroke_rounded_rect(s, &top_clip, &inner, DOCK_RADIUS - 1u, 1u,
+                                0x00FFFFFFu, 38u);
+    }
   } else {
-    comp2_fill_rounded_rect(s, clip, &dock, 22u, t2->panel_bg, 255u);
-    comp2_stroke_rounded_rect(s, clip, &dock, 22u, 1u, t2->border_subtle, 220u);
+    comp2_fill_rounded_rect(s, clip, &dock, DOCK_RADIUS, 0x0011202Bu, 255u);
+    comp2_stroke_rounded_rect(s, clip, &dock, DOCK_RADIUS, 1u,
+                              0x008BB8B0u, 220u);
   }
 
   for (int i = 0; i < count; ++i) {
     uint8_t pid = plaques[i];
     if (pid >= app_count) continue;
     struct gui_rect sr = slots[i];
+    struct gui_rect draw_sr = sr;
     struct gui_window *wins[4];
     int nwin = aguas_shell_count_app_windows(pid, wins, 4);
     int is_focused = 0;
     int hovered = (g_aguas.dock_hover_idx == (int)pid);
+    int pressed = (g_aguas.dock_press_plaque == (int)pid);
+    uint32_t pr;
     for (int k = 0; k < nwin; ++k) {
       if (wins[k]->focused) { is_focused = 1; break; }
     }
 
     if (i == div_slot) {
-      struct gui_rect div_r = {sr.x - 7, dock.y + 14, 1u,
-                               (uint32_t)AGUAS_DOCK_H - 28u};
-      comp2_fill_rect_alpha(s, NULL, &div_r, 0x00FFFFFFu, 72u);
+      struct gui_rect div_d = {sr.x - 7, dock.y + 16, 1u,
+                               (uint32_t)AGUAS_DOCK_H - 32u};
+      struct gui_rect div_l = {sr.x - 6, dock.y + 16, 1u,
+                               (uint32_t)AGUAS_DOCK_H - 32u};
+      comp2_fill_rect_alpha(s, clip, &div_d, 0x00000000u, 48u);
+      comp2_fill_rect_alpha(s, clip, &div_l, 0x00FFFFFFu, 68u);
+    }
+
+    if (pressed) {
+      draw_sr.y += 1;
+    } else if (hovered && !t2->reduce_motion && !t2->max_performance) {
+      draw_sr.y -= t2->dock_magnification ? 1 : 2;
+    }
+    pr = (draw_sr.width * 25u + 50u) / 100u;
+
+    /* Luminous focus halo or soft hover halo behind plaque. */
+    if (is_focused) {
+      struct gui_rect halo_out = {draw_sr.x - 4, draw_sr.y - 4,
+                                  draw_sr.width + 8u, draw_sr.height + 8u};
+      struct gui_rect halo_mid = {draw_sr.x - 3, draw_sr.y - 3,
+                                  draw_sr.width + 6u, draw_sr.height + 6u};
+      comp2_fill_rounded_rect(s, clip, &halo_out, pr + 4u, active_halo, 62u);
+      comp2_stroke_rounded_rect(s, clip, &halo_mid, pr + 3u, 2u,
+                                active_halo, 92u);
+    } else if (hovered) {
+      struct gui_rect halo = {draw_sr.x - 3, draw_sr.y - 3,
+                              draw_sr.width + 6u, draw_sr.height + 6u};
+      comp2_fill_rounded_rect(s, clip, &halo, pr + 3u, 0x00FFFFFFu, 34u);
+    }
+
+    comp2_draw_app_plaque(s, clip, draw_sr.x, draw_sr.y, draw_sr.width,
+                          apps[pid].plaque_id, 255u);
+
+    if (pressed) {
+      comp2_fill_rounded_rect(s, clip, &draw_sr, pr, 0x00000000u, 64u);
+      comp2_stroke_rounded_rect(s, clip, &draw_sr, pr, 1u, 0x00000000u, 96u);
+    }
+
+    /* 2px luminous cyan-mint squircle ring on focused app; crisp white rim on hover. */
+    if (is_focused) {
+      struct gui_rect ring_r = {draw_sr.x - 2, draw_sr.y - 2,
+                                draw_sr.width + 4u, draw_sr.height + 4u};
+      struct gui_rect top_band = {ring_r.x, ring_r.y, ring_r.width, 14u};
+      struct gui_rect top_clip;
+      comp2_stroke_rounded_rect(s, clip, &ring_r, pr + 2u, 2u,
+                                active_ring, 235u);
+      if (dock_intersect_rect(clip, &top_band, &top_clip)) {
+        comp2_stroke_rounded_rect(s, &top_clip, &ring_r, pr + 2u, 1u,
+                                  0x00E8FFFAu, 128u);
+      }
+    } else if (hovered) {
+      struct gui_rect rim_r = {draw_sr.x - 1, draw_sr.y - 1,
+                               draw_sr.width + 2u, draw_sr.height + 2u};
+      comp2_stroke_rounded_rect(s, clip, &rim_r, pr + 1u, 1u,
+                                0x00FFFFFFu, 145u);
+    }
+
+    /* Glowing bottom pill (18x4) for focused app; crisp 3px white dot for running apps. */
+    if (is_focused) {
+      struct gui_rect pill = {sr.x + ((int32_t)sr.width - 18) / 2,
+                              dock.y + AGUAS_DOCK_H - 8, 18u, 4u};
+      struct gui_rect glow1 = {pill.x - 3, pill.y - 2, 24u, 8u};
+      struct gui_rect glow2 = {pill.x - 1, pill.y - 1, 20u, 6u};
+      struct gui_rect core = {pill.x + 3, pill.y + 1, 12u, 1u};
+      if (!opaque) {
+        comp2_fill_rounded_rect(s, clip, &glow1, 4u, active_halo, 88u);
+        comp2_fill_rounded_rect(s, clip, &glow2, 3u, active_ring, 112u);
+      }
+      comp2_fill_rounded_rect(s, clip, &pill, 2u, active_ring, 255u);
+      comp2_fill_rect_alpha(s, clip, &core, 0x00E8FFFAu, 175u);
+    } else if (nwin > 0) {
+      int32_t cx = sr.x + (int32_t)sr.width / 2;
+      int32_t cy = dock.y + AGUAS_DOCK_H - 6;
+      if (!opaque) {
+        comp2_draw_circle_aa(s, clip, cx, cy, 4, 0x00FFFFFFu, 44u);
+      }
+      comp2_draw_circle_aa(s, clip, cx, cy, 3, 0x00FFFFFFu, 238u);
     }
 
     if (hovered) {
-      struct gui_rect halo = {sr.x - 4, sr.y - 4, sr.width + 8u, sr.height + 8u};
-      comp2_fill_rounded_rect(s, NULL, &halo, sr.width / 4u + 3u,
-                              0x00FFFFFFu, 38u);
+      hover_pid = (int)pid;
+      hover_sr = draw_sr;
     }
+  }
 
-    comp2_draw_app_plaque(s, NULL, sr.x, sr.y, sr.width, apps[pid].plaque_id,
-                          255u);
-    if (g_aguas.dock_press_plaque == (int)pid) {
-      comp2_fill_rounded_rect(s, NULL, &sr, sr.width / 4u, 0x00000000u, 56u);
+  /* Paint hovered icon tooltip above all icons so neighbors never clip it. */
+  if (hover_pid >= 0 && (uint32_t)hover_pid < app_count &&
+      !g_aguas.dock_preview_open && g_aguas.overlay == AGUAS_OV_NONE) {
+    uint32_t tw = comp2_measure_text(CAPY_FONT_CAPTION, apps[hover_pid].label) + 20u;
+    int32_t cap_h = (int32_t)comp2_text_line_height(CAPY_FONT_CAPTION);
+    struct gui_rect tip = {hover_sr.x + ((int32_t)hover_sr.width - (int32_t)tw) / 2,
+                           hover_sr.y - 32, tw, 24u};
+    if (tip.x < 8) tip.x = 8;
+    if (tip.x + (int32_t)tip.width > (int32_t)s->width - 8) {
+      tip.x = (int32_t)s->width - (int32_t)tip.width - 8;
     }
-
-    /* Running / focused indicator dot or pill near bottom of Dock. */
-    if (is_focused) {
-      struct gui_rect dash = {sr.x + ((int32_t)sr.width - 16) / 2,
-                              dock.y + AGUAS_DOCK_H - 9, 16u, 4u};
-      comp2_fill_rounded_rect(s, NULL, &dash, 2u,
-                              t2->dark_mode ? t2->accent : 0x0066EDD2u, 255u);
-    } else if (nwin > 0) {
-      comp2_draw_circle_aa(s, NULL, sr.x + (int32_t)sr.width / 2,
-                           dock.y + AGUAS_DOCK_H - 7, 3, 0x00FFFFFFu,
-                           225u);
+    aguas_draw_glass_panel(s, &tip, 9u, t2->dark_mode ? 208u : 196u);
+    if (!opaque) {
+      comp2_draw_glass_rim(s, clip, &tip, 9u,
+                           t2->dark_mode ? 0x009AF2F5u : 0x00F0FCFBu,
+                           t2->dark_mode ? 135u : 195u,
+                           t2->dark_mode ? 42u : 110u);
     }
-
-    if (hovered && !g_aguas.dock_preview_open &&
-        g_aguas.overlay == AGUAS_OV_NONE) {
-      uint32_t tw = comp2_measure_text(CAPY_FONT_CAPTION, apps[pid].label) + 18u;
-      struct gui_rect tip = {sr.x + ((int32_t)sr.width - (int32_t)tw) / 2,
-                             sr.y - 30, tw, 24u};
-      if (tip.x < 8) tip.x = 8;
-      if (tip.x + (int32_t)tip.width > (int32_t)s->width - 8) {
-        tip.x = (int32_t)s->width - (int32_t)tip.width - 8;
-      }
-      aguas_draw_glass_panel(s, &tip, 8u, 236u);
-      comp2_draw_text(s, NULL, tip.x + 9, tip.y + 5, CAPY_FONT_CAPTION,
-                      apps[pid].label, t2->text_primary, 255u);
-    }
+    comp2_draw_text(s, clip, tip.x + 10, tip.y + (24 - cap_h) / 2,
+                    CAPY_FONT_CAPTION, apps[hover_pid].label,
+                    t2->text_primary, 255u);
   }
 }
 
@@ -416,6 +536,8 @@ int aguas_dock_handle_mouse_move(int32_t x, int32_t y) {
 
 void aguas_dock_context_paint(struct gui_surface *s) {
   const struct gui_theme_v2 *t2 = comp2_theme();
+  const struct gui_rect *clip = comp2_render_clip();
+  int opaque = (t2->reduce_transparency || t2->max_performance) ? 1 : 0;
   int pinned = (g_aguas.dock_context_idx >= 0)
                    ? aguas_dock_is_pinned((uint8_t)g_aguas.dock_context_idx)
                    : 1;
@@ -433,20 +555,35 @@ void aguas_dock_context_paint(struct gui_surface *s) {
       CAPY_ICON_WINDOW_CLOSE};
   uint32_t h = (uint32_t)(16 + DOCK_CTX_ROWS * 28);
   struct gui_rect r = {g_aguas.dock_ctx_x, g_aguas.dock_ctx_y, DOCK_CTX_W, h};
-  aguas_draw_glass_panel(s, &r, 14u, 236u);
+  int32_t body_h = (int32_t)comp2_text_line_height(CAPY_FONT_BODY);
+  aguas_draw_glass_panel(s, &r, 14u, t2->dark_mode ? 208u : 196u);
+  if (!opaque) {
+    struct gui_rect inner = {r.x + 1, r.y + 1, r.width - 2u, r.height - 2u};
+    comp2_stroke_rounded_rect(s, clip, &inner, 13u, 1u, 0x00FFFFFFu,
+                              t2->dark_mode ? 34u : 72u);
+  }
   for (int i = 0; i < DOCK_CTX_ROWS; ++i) {
     struct gui_rect rr = {r.x + 8, r.y + 8 + i * 28, r.width - 16u, 26u};
     int hov = (g_aguas.hover_dock_ctx_row == i);
     uint16_t ic = (i == 4 && pinned) ? CAPY_ICON_TRASH : icons[i];
     uint32_t fg = (i == 6) ? (hov ? t2->danger_fg : t2->danger_bg)
-                           : (hov ? t2->selection_fg : t2->text_primary);
-    if (hov) {
-      comp2_fill_rounded_rect(s, NULL, &rr, 8u,
-                              (i == 6) ? t2->danger_bg : t2->selection_bg, 235u);
+                           : (hov ? (t2->dark_mode ? 0x00D8FCF3u : t2->selection_fg)
+                                  : t2->text_primary);
+    if (i == 6) {
+      struct gui_rect sep = {r.x + 12, rr.y - 1, r.width - 24u, 1u};
+      comp2_fill_rect_alpha(s, clip, &sep, t2->border_subtle, 140u);
     }
-    comp2_draw_icon(s, NULL, rr.x + 8, rr.y + 5, 15u, ic, fg, 255u);
-    comp2_draw_text(s, NULL, rr.x + 30, rr.y + 5, CAPY_FONT_BODY, opts[i], fg,
-                    255u);
+    if (hov) {
+      uint32_t hbg = (i == 6) ? t2->danger_bg
+                              : (t2->dark_mode ? 0x001D4245u : t2->selection_bg);
+      uint32_t hrim = (i == 6) ? 0x00FF8A92u
+                               : (t2->dark_mode ? 0x0064F7D9u : t2->accent);
+      comp2_fill_rounded_rect(s, clip, &rr, 8u, hbg, 232u);
+      comp2_stroke_rounded_rect(s, clip, &rr, 8u, 1u, hrim, 130u);
+    }
+    comp2_draw_icon(s, clip, rr.x + 8, rr.y + 5, 15u, ic, fg, 255u);
+    comp2_draw_text(s, clip, rr.x + 30, rr.y + (26 - body_h) / 2,
+                    CAPY_FONT_BODY, opts[i], fg, 255u);
   }
 }
 

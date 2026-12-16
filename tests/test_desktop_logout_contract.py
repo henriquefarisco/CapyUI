@@ -34,6 +34,14 @@ def main() -> None:
     assert "desktop_request_logout()" in menu_logout
     assert "desktop_stop()" not in menu_logout
 
+    menu_reboot = function_body(desktop, "static void menu_action_reboot(")
+    assert "desktop_request_reboot()" in menu_reboot
+    assert "desktop_stop()" not in menu_reboot
+
+    menu_shutdown = function_body(desktop, "static void menu_action_shutdown(")
+    assert "desktop_request_shutdown()" in menu_shutdown
+    assert "desktop_stop()" not in menu_shutdown
+
     request_logout = function_body(runtime, "int desktop_request_logout(")
     guard = request_logout.find("!g_desktop_active || !g_desktop_shell_ctx")
     mark = request_logout.find("shell_request_logout(g_desktop_shell_ctx)")
@@ -42,6 +50,63 @@ def main() -> None:
     assert guard < mark < stop, "logout must mark the session before stopping GUI"
     assert "return -1" in request_logout
     assert "return 0" in request_logout
+
+    request_reboot = function_body(runtime, "int desktop_request_reboot(")
+    r_guard = request_reboot.find("!g_desktop_active")
+    r_mark = request_reboot.find("kernel_request_reboot()")
+    r_stop = request_reboot.find("desktop_stop();")
+    assert 0 <= r_guard < r_mark < r_stop, "reboot must guard and mark before stopping GUI"
+    assert "return -1" in request_reboot and "return 0" in request_reboot
+
+    request_shutdown = function_body(runtime, "int desktop_request_shutdown(")
+    s_guard = request_shutdown.find("!g_desktop_active")
+    s_mark = request_shutdown.find("kernel_request_shutdown()")
+    s_stop = request_shutdown.find("desktop_stop();")
+    assert 0 <= s_guard < s_mark < s_stop, "shutdown must guard and mark before stopping GUI"
+    assert "return -1" in request_shutdown and "return 0" in request_shutdown
+
+    aguas_shell = (ROOT / "src/desktop/aguas_shell.c").read_text(encoding="utf-8")
+    assert "desktop_request_logout()" in function_body(
+        aguas_shell, "void aguas_shell_trigger_logout("
+    )
+    assert "desktop_request_reboot()" in function_body(
+        aguas_shell, "void aguas_shell_trigger_reboot("
+    )
+    assert "desktop_request_shutdown()" in function_body(
+        aguas_shell, "void aguas_shell_trigger_shutdown("
+    )
+
+    capy_menu = (ROOT / "src/desktop/capy_menu.c").read_text(encoding="utf-8")
+    activate_row = function_body(capy_menu, "static void activate_capy_row(")
+    shutdown_case_start = activate_row.find("case CM_ROW_SHUTDOWN:")
+    shutdown_case_end = activate_row.find("break;", shutdown_case_start)
+    assert shutdown_case_start >= 0 and shutdown_case_end > shutdown_case_start
+    shutdown_case = activate_row[shutdown_case_start:shutdown_case_end]
+    assert "power_menu_open" in shutdown_case, (
+        "Start menu shutdown button must open interactive power options"
+    )
+    assert "aguas_shell_trigger_shutdown()" not in shutdown_case, (
+        "Start menu shutdown button must not power off immediately"
+    )
+
+    activate_power = function_body(capy_menu, "static void activate_power_opt(")
+    assert "aguas_shell_trigger_logout()" in activate_power
+    assert "aguas_shell_trigger_reboot()" in activate_power
+    assert "aguas_shell_trigger_shutdown()" in activate_power
+
+    open_term = function_body(desktop, "void desktop_open_terminal(")
+    assert "AGUAS_DOCK_SAFE_BOTTOM" in open_term, (
+        "Terminal geometry must account for Dock safe area"
+    )
+    assert "AGUAS_MENUBAR_H" in open_term, (
+        "Terminal geometry must account for top menubar"
+    )
+    assert "compositor_window_title_height()" in open_term, (
+        "Terminal geometry must account for window title bar height"
+    )
+    assert "960u" in open_term and "544u" in open_term, (
+        "Terminal default dimensions must be bounded so it never fills the screen"
+    )
 
     runtime_start = function_body(runtime, "int desktop_runtime_start(")
     adopt = runtime_start.find("desktop_scheduler_adopt_current()")

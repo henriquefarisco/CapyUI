@@ -8,18 +8,31 @@
 #include "drivers/input/keyboard_layout.h"
 #include "gui/taskbar.h"
 #include "kernel/container.h"
+#include "lang/app_language.h"
 
 #include <stddef.h>
 
 #define CAPY_MENU_X 10
 #define CAPY_MENU_Y 38
 #define CAPY_MENU_W 292
-#define CAPY_MENU_H 356
+#define CAPY_MENU_H 340
 
 #define APPS_GRID_X 310
 #define APPS_GRID_Y 72
 #define APPS_GRID_W 356
 #define APPS_GRID_H 240
+
+#define POWER_MENU_X (CAPY_MENU_X + CAPY_MENU_W + 8)
+#define POWER_MENU_W 248
+#define POWER_MENU_H 164
+#define POWER_MENU_Y (CAPY_MENU_Y + CAPY_MENU_H - POWER_MENU_H)
+
+enum capy_power_opt_id {
+  CM_PWR_LOGOUT = 0,
+  CM_PWR_REBOOT = 1,
+  CM_PWR_SHUTDOWN = 2,
+  CM_PWR_COUNT = 3
+};
 
 enum capy_menu_row_id {
   CM_ROW_ABOUT = 0,
@@ -58,7 +71,90 @@ static const struct capy_menu_item_def k_capy_rows[CM_ROW_COUNT] = {
     {NULL, NULL, 0u, 1u, 0u, 0u},
     {"Bloquear tela", NULL, CAPY_ICON_LOCK, 0u, 0u, 0u},
     {"Encerrar sess\xc3\xa3" "o", NULL, CAPY_ICON_LOGOUT, 0u, 0u, 0u},
-    {"Desligar...", NULL, CAPY_ICON_POWER, 0u, 1u, 0u}};
+    {"Desligar...", NULL, CAPY_ICON_POWER, 0u, 1u, 1u}};
+
+static const char *capy_row_label(int idx) {
+  switch (idx) {
+  case CM_ROW_ABOUT:
+    return APP_T("Sobre o CapyOS", "About CapyOS", "Acerca de CapyOS");
+  case CM_ROW_APPS:
+    return APP_T("Aplicativos", "Applications", "Aplicaciones");
+  case CM_ROW_SETTINGS:
+    return APP_T("Ajustes", "Settings", "Ajustes");
+  case CM_ROW_SEARCH:
+    return APP_T("Buscar", "Search", "Buscar");
+  case CM_ROW_WORKSPACES:
+    return APP_T("Espa\xc3\xa7" "os", "Workspaces", "Espacios");
+  case CM_ROW_FORCE_QUIT:
+    return APP_T("For\xc3\xa7" "ar encerramento...", "Force Quit...",
+                 "Forzar cierre...");
+  case CM_ROW_LOCK:
+    return APP_T("Bloquear tela", "Lock Screen", "Bloquear pantalla");
+  case CM_ROW_LOGOUT:
+    return APP_T("Encerrar sess\xc3\xa3" "o", "Log Out", "Cerrar sesi\xc3\xb3" "n");
+  case CM_ROW_SHUTDOWN:
+    return APP_T("Desligar...", "Power...", "Apagar...");
+  default:
+    return "";
+  }
+}
+
+static const char *power_opt_label(int idx) {
+  switch (idx) {
+  case CM_PWR_LOGOUT:
+    return APP_T("Encerrar sess\xc3\xa3" "o", "Log Out", "Cerrar sesi\xc3\xb3" "n");
+  case CM_PWR_REBOOT:
+    return APP_T("Reiniciar", "Restart", "Reiniciar");
+  case CM_PWR_SHUTDOWN:
+    return APP_T("Desligar", "Shut Down", "Apagar");
+  default:
+    return "";
+  }
+}
+
+static void power_menu_rect(struct gui_rect *out) {
+  uint32_t sw = g_aguas.ds ? g_aguas.ds->screen_w : 1280u;
+  int32_t px = POWER_MENU_X;
+  if (!out) return;
+  if (px + POWER_MENU_W + 8 > (int32_t)sw) {
+    px = (int32_t)sw - POWER_MENU_W - 8;
+    if (px < 8) px = 8;
+  }
+  out->x = px;
+  out->y = POWER_MENU_Y;
+  out->width = POWER_MENU_W;
+  out->height = POWER_MENU_H;
+}
+
+static void power_row_rect(int idx, struct gui_rect *out) {
+  struct gui_rect pr;
+  if (!out) return;
+  power_menu_rect(&pr);
+  out->x = pr.x + 10;
+  out->y = pr.y + 42 + idx * 38;
+  out->width = pr.width - 20u;
+  out->height = 34u;
+}
+
+static void draw_restart_icon(struct gui_surface *s, int32_t x, int32_t y,
+                              uint32_t color) {
+  struct gui_rect ring = {x + 2, y + 2, 12u, 12u};
+  comp2_stroke_rounded_rect(s, NULL, &ring, 6u, 2u, color, 255u);
+  comp2_draw_line_aa(s, NULL, x + 13, y + 2, x + 13, y + 6, color, 255u);
+  comp2_draw_line_aa(s, NULL, x + 9, y + 6, x + 13, y + 6, color, 255u);
+  comp2_draw_line_aa(s, NULL, x + 12, y + 2, x + 12, y + 5, color, 255u);
+}
+
+static void activate_power_opt(int idx) {
+  aguas_shell_close_overlays();
+  if (idx == CM_PWR_LOGOUT) {
+    aguas_shell_trigger_logout();
+  } else if (idx == CM_PWR_REBOOT) {
+    aguas_shell_trigger_reboot();
+  } else if (idx == CM_PWR_SHUTDOWN) {
+    aguas_shell_trigger_shutdown();
+  }
+}
 
 static const char *const k_drop_items[5][3] = {
     {"Nova janela Arquivos", "Abrir Terminal", "Fechar janela em foco"},
@@ -103,6 +199,9 @@ static void activate_capy_row(int idx) {
     aguas_shell_open_overlay(AGUAS_OV_ABOUT);
     break;
   case CM_ROW_APPS:
+    g_aguas.power_menu_open = 0;
+    g_aguas.power_menu_pinned = 0;
+    g_aguas.hover_power_row = -1;
     g_aguas.aplicativos_open = !g_aguas.aplicativos_open;
     g_aguas.aplicativos_leave_us = 0u;
     compositor_invalidate_all();
@@ -129,8 +228,19 @@ static void activate_capy_row(int idx) {
     aguas_shell_trigger_logout();
     break;
   case CM_ROW_SHUTDOWN:
-    aguas_shell_close_overlays();
-    aguas_shell_trigger_shutdown();
+    g_aguas.aplicativos_open = 0;
+    g_aguas.hover_app_grid_idx = -1;
+    g_aguas.aplicativos_leave_us = 0u;
+    if (g_aguas.power_menu_open && g_aguas.power_menu_pinned) {
+      g_aguas.power_menu_open = 0;
+      g_aguas.power_menu_pinned = 0;
+      g_aguas.hover_power_row = -1;
+    } else {
+      g_aguas.power_menu_open = 1;
+      g_aguas.power_menu_pinned = 1;
+    }
+    g_aguas.power_menu_leave_us = 0u;
+    compositor_invalidate_all();
     break;
   default:
     break;
@@ -226,9 +336,11 @@ void aguas_capy_menu_paint(struct gui_surface *s) {
       continue;
     }
     int active = (g_aguas.hover_menu_row == i) ||
-                 (i == CM_ROW_APPS && g_aguas.aplicativos_open);
+                 (i == CM_ROW_APPS && g_aguas.aplicativos_open) ||
+                 (i == CM_ROW_SHUTDOWN && g_aguas.power_menu_open);
+    uint32_t danger_text = t2->dark_mode ? 0x00FF7B82u : t2->danger_bg;
     uint32_t fg = t2->text_primary;
-    if (k_capy_rows[i].is_danger) fg = active ? t2->danger_fg : t2->danger_bg;
+    if (k_capy_rows[i].is_danger) fg = active ? t2->danger_fg : danger_text;
     else if (active) fg = t2->selection_fg;
     if (active) {
       comp2_fill_rounded_rect(
@@ -238,7 +350,7 @@ void aguas_capy_menu_paint(struct gui_surface *s) {
     comp2_draw_icon(s, NULL, rr.x + 10, rr.y + 7, 18u, k_capy_rows[i].icon, fg,
                     255u);
     comp2_draw_text(s, NULL, rr.x + 36, rr.y + 8, CAPY_FONT_BODY,
-                    k_capy_rows[i].label, fg, 255u);
+                    capy_row_label(i), fg, 255u);
     if (k_capy_rows[i].has_sub) {
       comp2_draw_icon(s, NULL, rr.x + (int32_t)rr.width - 22, rr.y + 9, 14u,
                       CAPY_ICON_CHEVRON_RIGHT,
@@ -272,6 +384,63 @@ void aguas_capy_menu_paint(struct gui_surface *s) {
                                  255u);
     }
   }
+
+  /* Power options popover (Logoff / Reiniciar / Desligar). */
+  if (g_aguas.power_menu_open) {
+    struct gui_rect pr;
+    struct gui_rect hsep;
+    const char *hdr = APP_T("Op\xc3\xa7\xc3\xb5" "es de energia", "Power Options",
+                            "Opciones de energ\xc3\xad" "a");
+    uint32_t danger_text = t2->dark_mode ? 0x00FF7B82u : t2->danger_bg;
+    power_menu_rect(&pr);
+    aguas_draw_glass_panel(s, &pr, 16u, 236u);
+    if (!t2->reduce_transparency && !t2->max_performance) {
+      comp2_stroke_rounded_rect(s, NULL, &pr, 16u, 1u,
+                                t2->dark_mode ? 0x0066809Au : 0x00FFFFFFu,
+                                t2->dark_mode ? 96u : 150u);
+    }
+    comp2_draw_text(s, NULL, pr.x + 14, pr.y + 11, CAPY_FONT_CAPTION, hdr,
+                    t2->text_secondary, 255u);
+    hsep = (struct gui_rect){pr.x + 12, pr.y + 33, pr.width - 24u, 1u};
+    comp2_fill_rect_alpha(s, NULL, &hsep, t2->border_subtle, 180u);
+
+    for (int i = 0; i < CM_PWR_COUNT; ++i) {
+      struct gui_rect rr;
+      struct gui_rect badge;
+      int hov = (g_aguas.hover_power_row == i);
+      int is_danger = (i == CM_PWR_SHUTDOWN);
+      uint32_t fg = is_danger ? (hov ? t2->danger_fg : danger_text)
+                              : (hov ? t2->selection_fg : t2->text_primary);
+      uint32_t badge_bg = is_danger
+                              ? (hov ? 0x007E1F25u
+                                     : (t2->dark_mode ? 0x003A1E26u : 0x00FBE4E6u))
+                              : (hov ? t2->accent : t2->sidebar_bg);
+      uint32_t icon_col = is_danger
+                              ? (hov ? t2->danger_fg : danger_text)
+                              : (hov ? (t2->dark_mode ? 0x000A191Eu : 0x00FFFFFFu)
+                                     : t2->text_primary);
+      power_row_rect(i, &rr);
+      if (hov) {
+        comp2_fill_rounded_rect(s, NULL, &rr, 10u,
+                                is_danger ? t2->danger_bg : t2->selection_bg,
+                                is_danger ? 240u : 235u);
+        comp2_stroke_rounded_rect(s, NULL, &rr, 10u, 1u,
+                                  is_danger ? 0x00FFFFFFu : t2->accent,
+                                  is_danger ? 72u : 165u);
+      }
+      badge = (struct gui_rect){rr.x + 6, rr.y + 5, 24u, 24u};
+      comp2_fill_rounded_rect(s, NULL, &badge, 7u, badge_bg, 235u);
+      if (i == CM_PWR_REBOOT) {
+        draw_restart_icon(s, badge.x + 4, badge.y + 4, icon_col);
+      } else {
+        uint16_t ic = (i == CM_PWR_LOGOUT) ? CAPY_ICON_LOGOUT : CAPY_ICON_POWER;
+        comp2_draw_icon(s, NULL, badge.x + 4, badge.y + 4, 16u, ic, icon_col,
+                        255u);
+      }
+      comp2_draw_text(s, NULL, rr.x + 38, rr.y + 9, CAPY_FONT_BODY,
+                      power_opt_label(i), fg, 255u);
+    }
+  }
 }
 
 int aguas_capy_menu_handle_mouse_down(int32_t x, int32_t y) {
@@ -287,6 +456,22 @@ int aguas_capy_menu_handle_mouse_down(int32_t x, int32_t y) {
       }
     }
     return 1;
+  }
+
+  if (g_aguas.power_menu_open) {
+    struct gui_rect pr;
+    power_menu_rect(&pr);
+    if (aguas_pt_in_rect(x, y, &pr)) {
+      for (int i = 0; i < CM_PWR_COUNT; ++i) {
+        struct gui_rect rr;
+        power_row_rect(i, &rr);
+        if (aguas_pt_in_rect(x, y, &rr)) {
+          activate_power_opt(i);
+          return 1;
+        }
+      }
+      return 1;
+    }
   }
 
   if (g_aguas.aplicativos_open) {
@@ -355,11 +540,23 @@ int aguas_capy_menu_handle_mouse_move(int32_t x, int32_t y) {
 
   struct gui_rect mr = {CAPY_MENU_X, CAPY_MENU_Y, CAPY_MENU_W, CAPY_MENU_H};
   struct gui_rect gr = {APPS_GRID_X, APPS_GRID_Y, APPS_GRID_W, APPS_GRID_H};
+  struct gui_rect pr;
   struct gui_rect corridor = {CAPY_MENU_X + CAPY_MENU_W - 12, 64,
                               APPS_GRID_X - (CAPY_MENU_X + CAPY_MENU_W) + 28,
                               APPS_GRID_H + 16};
+  struct gui_rect power_corridor;
   int next_row = -1;
   int next_grid = -1;
+  int next_power = -1;
+
+  power_menu_rect(&pr);
+  {
+    int32_t cor_x0 = CAPY_MENU_X + CAPY_MENU_W - 12;
+    int32_t cor_w = pr.x - (CAPY_MENU_X + CAPY_MENU_W) + 28;
+    if (cor_w < 16) cor_w = 16;
+    power_corridor = (struct gui_rect){
+        cor_x0, pr.y - 12, (uint32_t)cor_w, pr.height + 24u};
+  }
 
   if (aguas_pt_in_rect(x, y, &mr)) {
     for (int i = 0; i < CM_ROW_COUNT; ++i) {
@@ -369,14 +566,51 @@ int aguas_capy_menu_handle_mouse_move(int32_t x, int32_t y) {
       if (aguas_pt_in_rect(x, y, &rr)) { next_row = i; break; }
     }
     if (next_row == CM_ROW_APPS) {
+      if (g_aguas.power_menu_open) {
+        g_aguas.power_menu_open = 0;
+        g_aguas.power_menu_pinned = 0;
+        g_aguas.hover_power_row = -1;
+        g_aguas.power_menu_leave_us = 0u;
+        changed = 1;
+      }
       if (!g_aguas.aplicativos_open) {
         g_aguas.aplicativos_open = 1;
         changed = 1;
       }
       g_aguas.aplicativos_leave_us = 0u;
-    } else if (g_aguas.aplicativos_open && g_aguas.aplicativos_leave_us == 0u) {
-      g_aguas.aplicativos_leave_us = x64_timebase_now_us();
+    } else if (next_row == CM_ROW_SHUTDOWN) {
+      if (g_aguas.aplicativos_open) {
+        g_aguas.aplicativos_open = 0;
+        g_aguas.hover_app_grid_idx = -1;
+        g_aguas.aplicativos_leave_us = 0u;
+        changed = 1;
+      }
+      if (!g_aguas.power_menu_open) {
+        g_aguas.power_menu_open = 1;
+        changed = 1;
+      }
+      g_aguas.power_menu_leave_us = 0u;
+    } else {
+      if (g_aguas.aplicativos_open && g_aguas.aplicativos_leave_us == 0u) {
+        g_aguas.aplicativos_leave_us = x64_timebase_now_us();
+      }
+      if (g_aguas.power_menu_open && !g_aguas.power_menu_pinned &&
+          g_aguas.power_menu_leave_us == 0u) {
+        g_aguas.power_menu_leave_us = x64_timebase_now_us();
+      }
     }
+  } else if (g_aguas.power_menu_open && aguas_pt_in_rect(x, y, &pr)) {
+    g_aguas.power_menu_leave_us = 0u;
+    next_row = CM_ROW_SHUTDOWN;
+    for (int i = 0; i < CM_PWR_COUNT; ++i) {
+      struct gui_rect rr;
+      power_row_rect(i, &rr);
+      if (aguas_pt_in_rect(x, y, &rr)) { next_power = i; break; }
+    }
+  } else if (g_aguas.power_menu_open &&
+             aguas_pt_in_rect(x, y, &power_corridor)) {
+    g_aguas.power_menu_leave_us = 0u;
+    next_row = CM_ROW_SHUTDOWN;
   } else if (g_aguas.aplicativos_open && aguas_pt_in_rect(x, y, &gr)) {
     g_aguas.aplicativos_leave_us = 0u;
     for (int i = 0; i < (int)CAPY_PLAQUE_COUNT; ++i) {
@@ -386,14 +620,22 @@ int aguas_capy_menu_handle_mouse_move(int32_t x, int32_t y) {
     }
   } else if (g_aguas.aplicativos_open && aguas_pt_in_rect(x, y, &corridor)) {
     g_aguas.aplicativos_leave_us = 0u;
-  } else if (g_aguas.aplicativos_open && g_aguas.aplicativos_leave_us == 0u) {
-    g_aguas.aplicativos_leave_us = x64_timebase_now_us();
+  } else {
+    if (g_aguas.aplicativos_open && g_aguas.aplicativos_leave_us == 0u) {
+      g_aguas.aplicativos_leave_us = x64_timebase_now_us();
+    }
+    if (g_aguas.power_menu_open && !g_aguas.power_menu_pinned &&
+        g_aguas.power_menu_leave_us == 0u) {
+      g_aguas.power_menu_leave_us = x64_timebase_now_us();
+    }
   }
 
   if (next_row != g_aguas.hover_menu_row ||
-      next_grid != g_aguas.hover_app_grid_idx) {
+      next_grid != g_aguas.hover_app_grid_idx ||
+      next_power != g_aguas.hover_power_row) {
     g_aguas.hover_menu_row = next_row;
     g_aguas.hover_app_grid_idx = next_grid;
+    g_aguas.hover_power_row = next_power;
     changed = 1;
   }
   if (changed) compositor_invalidate_all();
@@ -401,12 +643,54 @@ int aguas_capy_menu_handle_mouse_move(int32_t x, int32_t y) {
 }
 
 int aguas_capy_menu_handle_key(uint32_t keycode) {
+  if (g_aguas.power_menu_open &&
+      (g_aguas.hover_power_row >= 0 || g_aguas.power_menu_pinned)) {
+    if (keycode == KEY_DOWN) {
+      g_aguas.hover_power_row =
+          g_aguas.hover_power_row < 0
+              ? 0
+              : (g_aguas.hover_power_row + 1) % CM_PWR_COUNT;
+      compositor_invalidate_all();
+      return 1;
+    }
+    if (keycode == KEY_UP) {
+      g_aguas.hover_power_row =
+          g_aguas.hover_power_row < 0
+              ? (CM_PWR_COUNT - 1)
+              : (g_aguas.hover_power_row + CM_PWR_COUNT - 1) % CM_PWR_COUNT;
+      compositor_invalidate_all();
+      return 1;
+    }
+    if (keycode == KEY_LEFT) {
+      g_aguas.power_menu_open = 0;
+      g_aguas.power_menu_pinned = 0;
+      g_aguas.hover_power_row = -1;
+      g_aguas.hover_menu_row = CM_ROW_SHUTDOWN;
+      compositor_invalidate_all();
+      return 1;
+    }
+    if (keycode == '\n' || keycode == '\r') {
+      if (g_aguas.hover_power_row >= 0) {
+        activate_power_opt(g_aguas.hover_power_row);
+      } else {
+        g_aguas.hover_power_row = CM_PWR_LOGOUT;
+        compositor_invalidate_all();
+      }
+      return 1;
+    }
+    return 1;
+  }
   if (keycode == KEY_DOWN) {
     int cur = g_aguas.hover_menu_row < 0 ? 0 : g_aguas.hover_menu_row + 1;
     while (cur < CM_ROW_COUNT && k_capy_rows[cur].is_sep) cur++;
     if (cur >= CM_ROW_COUNT) cur = 0;
     g_aguas.hover_menu_row = cur;
     g_aguas.aplicativos_open = (cur == CM_ROW_APPS);
+    if (cur != CM_ROW_SHUTDOWN) {
+      g_aguas.power_menu_open = 0;
+      g_aguas.power_menu_pinned = 0;
+      g_aguas.hover_power_row = -1;
+    }
     compositor_invalidate_all();
     return 1;
   }
@@ -416,6 +700,11 @@ int aguas_capy_menu_handle_key(uint32_t keycode) {
     if (cur < 0) cur = CM_ROW_COUNT - 1;
     g_aguas.hover_menu_row = cur;
     g_aguas.aplicativos_open = (cur == CM_ROW_APPS);
+    if (cur != CM_ROW_SHUTDOWN) {
+      g_aguas.power_menu_open = 0;
+      g_aguas.power_menu_pinned = 0;
+      g_aguas.hover_power_row = -1;
+    }
     compositor_invalidate_all();
     return 1;
   }
@@ -425,11 +714,40 @@ int aguas_capy_menu_handle_key(uint32_t keycode) {
     compositor_invalidate_all();
     return 1;
   }
-  if (keycode == '\n' && g_aguas.hover_menu_row >= 0) {
+  if (keycode == KEY_RIGHT && g_aguas.hover_menu_row == CM_ROW_SHUTDOWN) {
+    g_aguas.aplicativos_open = 0;
+    g_aguas.hover_app_grid_idx = -1;
+    g_aguas.power_menu_open = 1;
+    g_aguas.power_menu_pinned = 1;
+    g_aguas.hover_power_row = CM_PWR_LOGOUT;
+    compositor_invalidate_all();
+    return 1;
+  }
+  if (keycode == KEY_LEFT) {
+    if (g_aguas.aplicativos_open || g_aguas.power_menu_open) {
+      g_aguas.aplicativos_open = 0;
+      g_aguas.hover_app_grid_idx = -1;
+      g_aguas.power_menu_open = 0;
+      g_aguas.power_menu_pinned = 0;
+      g_aguas.hover_power_row = -1;
+      compositor_invalidate_all();
+      return 1;
+    }
+  }
+  if ((keycode == '\n' || keycode == '\r') && g_aguas.hover_menu_row >= 0) {
     if (g_aguas.aplicativos_open && g_aguas.hover_app_grid_idx >= 0) {
       int idx = g_aguas.hover_app_grid_idx;
       aguas_shell_close_overlays();
       aguas_shell_launch_app_by_plaque((uint8_t)idx);
+      return 1;
+    }
+    if (g_aguas.hover_menu_row == CM_ROW_SHUTDOWN) {
+      g_aguas.aplicativos_open = 0;
+      g_aguas.hover_app_grid_idx = -1;
+      g_aguas.power_menu_open = 1;
+      g_aguas.power_menu_pinned = 1;
+      g_aguas.hover_power_row = CM_PWR_LOGOUT;
+      compositor_invalidate_all();
       return 1;
     }
     activate_capy_row(g_aguas.hover_menu_row);

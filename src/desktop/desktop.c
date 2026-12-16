@@ -66,7 +66,9 @@ static void desktop_terminal_prompt(struct terminal *term) {
   if (!term) return;
   shell_build_prompt(user, g_menu_desktop ? g_menu_desktop->settings : NULL,
                      cwd, prompt, sizeof(prompt));
+  terminal_write_string(term, "\x1B[92m");
   terminal_write_string(term, prompt[0] ? prompt : "$ ");
+  terminal_write_string(term, "\x1B[0m");
 }
 
 static void desktop_shell_begin_terminal_output(struct terminal *term) {
@@ -240,6 +242,8 @@ static void desktop_apply_theme(struct desktop_session *ds) {
     ds->taskbar.menu_popup->border_color = palette->window_border;
   }
   if (ds->active_terminal) {
+    ds->active_terminal->default_fg = palette->terminal_fg;
+    ds->active_terminal->default_bg = palette->terminal_bg;
     terminal_set_color(ds->active_terminal, palette->terminal_fg, palette->terminal_bg);
     if (ds->active_terminal->window) {
       ds->active_terminal->window->bg_color = palette->terminal_bg;
@@ -339,18 +343,12 @@ static void menu_action_logout(void *user_data) {
 
 static void menu_action_reboot(void *user_data) {
   (void)user_data;
-  extern void desktop_stop(void);
-  desktop_stop();
-  extern void kernel_request_reboot(void);
-  kernel_request_reboot();
+  (void)desktop_request_reboot();
 }
 
 static void menu_action_shutdown(void *user_data) {
   (void)user_data;
-  extern void desktop_stop(void);
-  desktop_stop();
-  extern void kernel_request_shutdown(void);
-  kernel_request_shutdown();
+  (void)desktop_request_shutdown();
 }
 
 /* ------------------------------------------------------------------ *
@@ -637,12 +635,24 @@ void desktop_open_terminal_here(const char *target_path) {
   if (g_menu_desktop) desktop_open_terminal(g_menu_desktop);
 }
 
+static uint32_t term_snap_dim(uint32_t val, uint32_t lo, uint32_t hi,
+                              uint32_t max_v, uint32_t step, uint32_t floor_v) {
+  if (val < lo) val = lo;
+  if (val > hi) val = hi;
+  if (val > max_v) val = max_v;
+  val = ((val + step / 2u) / step) * step;
+  if (val > max_v) val = (max_v / step) * step;
+  return val < floor_v ? floor_v : val;
+}
+
 void desktop_open_terminal(struct desktop_session *ds) {
-  uint8_t scale = compositor_ui_scale();
-  int32_t margin_x = 28 + 24 * (scale - 1);
-  int32_t margin_y = 28 + 16 * (scale - 1);
-  uint32_t width = 0;
-  uint32_t height = 0;
+  int aguas = (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS);
+  uint32_t top_pad = aguas ? (uint32_t)AGUAS_MENUBAR_H : 0u;
+  uint32_t bot_pad = aguas ? (uint32_t)AGUAS_DOCK_SAFE_BOTTOM
+                           : (uint32_t)TASKBAR_HEIGHT;
+  uint32_t title_h = compositor_window_title_height();
+  uint32_t usable_h, max_w, max_h, width, height;
+  int32_t win_x, win_y;
   if (!ds) return;
 
   /* If already open, just focus the existing window */
@@ -653,33 +663,53 @@ void desktop_open_terminal(struct desktop_session *ds) {
   }
 
   g_terminal_open = 0;
-
-  width = ds->screen_w > (uint32_t)(margin_x * 2)
-              ? ds->screen_w - (uint32_t)(margin_x * 2)
-              : ds->screen_w;
-  height = ds->screen_h > (uint32_t)(margin_y * 2 + TASKBAR_HEIGHT)
-               ? ds->screen_h - (uint32_t)(margin_y * 2 + TASKBAR_HEIGHT)
-               : ds->screen_h - TASKBAR_HEIGHT;
+  usable_h = (ds->screen_h > top_pad + bot_pad)
+                 ? (ds->screen_h - top_pad - bot_pad)
+                 : ds->screen_h;
+  max_w = ds->screen_w > 64u ? ds->screen_w - 64u : ds->screen_w;
+  max_h = usable_h > title_h + 32u
+              ? usable_h - title_h - 32u
+              : (usable_h > title_h ? usable_h - title_h : 200u);
+  width = term_snap_dim((ds->screen_w * 56u + 50u) / 100u, 640u, 960u, max_w,
+                        (uint32_t)FONT_GLYPH_WIDTH, 320u);
+  height = term_snap_dim((usable_h * 66u + 50u) / 100u, 288u, 544u, max_h,
+                         (uint32_t)FONT_GLYPH_HEIGHT, 192u);
+  win_x = ds->screen_w > width ? (int32_t)((ds->screen_w - width) / 2u) : 8;
+  {
+    uint32_t total_h = title_h + height;
+    int32_t top_y = (int32_t)top_pad +
+                    (usable_h > total_h ? (int32_t)((usable_h - total_h) / 2u) : 8);
+    int32_t min_y = (int32_t)(top_pad + title_h + 8u);
+    int32_t max_y = (ds->screen_h > bot_pad + height + 8u)
+                        ? (int32_t)(ds->screen_h - bot_pad - height - 8u)
+                        : min_y;
+    win_y = top_y + (int32_t)title_h;
+    if (win_y < min_y) win_y = min_y;
+    if (win_y > max_y) win_y = max_y;
+  }
 
   {
     struct gui_window *win = compositor_create_window(
-        "Terminal", margin_x, margin_y, width, height);
+        "Terminal", win_x, win_y, width, height);
     if (!win) return;
+    win->app_plaque_id = CAPY_PLAQUE_TERMINAL;
+    win->glass_style = aguas ? CAPY_GLASS_DARK : CAPY_GLASS_NONE;
     compositor_show_window(win->id);
     compositor_focus_window(win->id);
     taskbar_add_window(&ds->taskbar, win->id, "Terminal");
     taskbar_set_focused(&ds->taskbar, win->id);
 
     terminal_init(&g_desktop_terminal, win);
-    terminal_set_color(&g_desktop_terminal, compositor_theme()->terminal_fg,
-                       compositor_theme()->terminal_bg);
+    g_desktop_terminal.default_fg = compositor_theme()->terminal_fg;
+    g_desktop_terminal.default_bg = compositor_theme()->terminal_bg;
+    terminal_set_color(&g_desktop_terminal, g_desktop_terminal.default_fg,
+                       g_desktop_terminal.default_bg);
     terminal_clear(&g_desktop_terminal);
-    terminal_write_string(&g_desktop_terminal, "CapyOS Desktop Terminal\n");
-    terminal_write_string(&g_desktop_terminal,
-                          "Type 'exit' to close this terminal window.\n");
-    terminal_write_string(&g_desktop_terminal, "Type 'bye' to log out.\n");
-    terminal_write_string(&g_desktop_terminal,
-                          "Scroll: mouse wheel / PgUp / PgDn.\n\n");
+    terminal_write_string(&g_desktop_terminal, "\x1B[92mCapyOS Desktop\x1B[0m - Terminal\n");
+    terminal_write_string(&g_desktop_terminal, APP_T(
+        "Digite 'exit' para fechar este terminal.\nDigite 'bye' para encerrar a sessao.\nUse a roda do mouse (ou PgUp/PgDn) para rolar.\n\n",
+        "Type 'exit' to close this terminal window.\nType 'bye' to log out.\nScroll: mouse wheel / PgUp / PgDn.\n\n",
+        "Escribe 'exit' para cerrar esta terminal.\nEscribe 'bye' para cerrar la sesion.\nRueda del raton / PgUp / PgDn para desplazar.\n\n"));
     desktop_terminal_prompt(&g_desktop_terminal);
     terminal_set_output_callback(&g_desktop_terminal, desktop_terminal_command, NULL);
     win->user_data = &g_desktop_terminal;

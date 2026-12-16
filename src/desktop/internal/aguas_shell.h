@@ -57,6 +57,10 @@ struct aguas_shell {
   int aplicativos_open;
   int hover_app_grid_idx;
   uint64_t aplicativos_leave_us;
+  int power_menu_open;
+  int power_menu_pinned;
+  int hover_power_row;
+  uint64_t power_menu_leave_us;
 
   int dock_hover_idx;
   int dock_hover_slot;
@@ -137,6 +141,9 @@ struct gui_window *aguas_shell_find_app_window(uint8_t plaque_id);
 int aguas_shell_count_app_windows(uint8_t plaque_id, struct gui_window **out,
                                   int max_out);
 const char *aguas_shell_focused_app_label(void);
+int desktop_request_reboot(void);
+int desktop_request_shutdown(void);
+
 void aguas_shell_trigger_logout(void);
 void aguas_shell_trigger_reboot(void);
 void aguas_shell_trigger_shutdown(void);
