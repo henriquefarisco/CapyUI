@@ -185,6 +185,7 @@ static int32_t paint_action_button(struct gui_surface *s,
 
 void settings_paint(struct settings_app *app) {
   if (!app || !app->window) return;
+  if (settings_aguas_paint(app) == 0) return;
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
   if (settings_render_display_list(app) == 0) return;
 #endif

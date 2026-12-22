@@ -1,5 +1,6 @@
 #include "gui/window_manager.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include <stddef.h>
 
 void wm_init(struct window_manager *wm, uint32_t screen_w, uint32_t screen_h) {
@@ -67,7 +68,8 @@ void wm_handle_mouse_down(struct window_manager *wm, int32_t x, int32_t y,
     return;
   }
 
-  if (win->decorated && y >= win->frame.y - (int32_t)WM_TITLE_BAR_HEIGHT &&
+  if (win->decorated &&
+      y >= win->frame.y - (int32_t)compositor_window_title_height() &&
       y < win->frame.y) {
     wm->drag_mode = WM_DRAG_MOVE;
     wm->drag_window_id = win->id;
@@ -86,8 +88,12 @@ void wm_handle_mouse_move(struct window_manager *wm, int32_t x, int32_t y) {
   if (wm->drag_mode == WM_DRAG_MOVE) {
     int32_t nx = wm->drag_win_x + dx;
     int32_t ny = wm->drag_win_y + dy;
+    int32_t min_ny =
+        (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+            ? (int32_t)(32u + compositor_window_title_height())
+            : (int32_t)compositor_window_title_height();
     if (nx < WM_SNAP_THRESHOLD && nx > -WM_SNAP_THRESHOLD) nx = 0;
-    if (ny < WM_SNAP_THRESHOLD && ny > -WM_SNAP_THRESHOLD) ny = 0;
+    if (ny < min_ny) ny = min_ny;
     compositor_move_window(wm->drag_window_id, nx, ny);
     return;
   }

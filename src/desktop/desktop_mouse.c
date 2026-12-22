@@ -24,7 +24,9 @@
 #include "gui/desktop.h"
 #include "gui/desktop_runtime.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include "gui/taskbar.h"
+#include "internal/aguas_shell.h"
 #include "gui/event.h"
 #include "gui/context_menu.h"
 #include "gui/desktop_icons.h"
@@ -34,7 +36,7 @@
 
 static int desktop_overlay_active(struct desktop_session *ds) {
   return inline_prompt_is_open() || context_menu_is_open() ||
-         (ds && ds->taskbar.menu_open);
+         (ds && ds->taskbar.menu_open) || aguas_shell_is_overlay_active();
 }
 
 int desktop_handle_mouse(struct desktop_session *ds) {
@@ -68,11 +70,17 @@ int desktop_handle_mouse(struct desktop_session *ds) {
          *   - Senao, encaminha pro on_hover da janela sob o cursor.
          * Coordenadas locais sao calculadas pela window. */
         if (!inline_prompt_is_open()) {
+          int shell_consumed = 0;
           if (context_menu_is_open()) {
             context_menu_handle_hover(ms.x, ms.y);
           } else if (ds->taskbar.menu_open) {
             taskbar_handle_menu_hover(&ds->taskbar, ms.x, ms.y);
           } else {
+            shell_consumed =
+                aguas_shell_handle_mouse_move(ds, ms.x, ms.y, mev.buttons);
+          }
+          if (!shell_consumed && !context_menu_is_open() &&
+              !ds->taskbar.menu_open) {
             struct gui_event ev;
             ev.type = GUI_EVENT_MOUSE_MOVE;
             ev.window_id = 0;
@@ -85,38 +93,34 @@ int desktop_handle_mouse(struct desktop_session *ds) {
             (void)gui_window_dispatch_event(&ev);
           }
         }
-        /* Etapa F4 cursors (2026-05-03): cursor kind dispatch
-         * baseado em hover. Prioridade:
-         *   1. Resize zone (right/bottom edge / corner) -> RESIZE_*
-         *   2. on_cursor_hint da janela (TEXT em URL bar, etc.)
-         *   3. win->loading -> LOADING (ampulheta)
-         *   4. Default ARROW.
-         * O compositor evita re-render se o kind nao mudou. */
+        /* Cursor kind dispatch: prioritize Aguas shell chrome / overlays. */
         {
-          int overlay_active = desktop_overlay_active(ds);
-          struct gui_window *cwin = overlay_active ? NULL
-                                                   : compositor_window_at(ms.x, ms.y);
-          enum comp_cursor_kind ck = COMP_CURSOR_ARROW;
-          if (cwin) {
-            int32_t fx0 = cwin->frame.x;
-            int32_t fy0 = cwin->frame.y;
-            int32_t fx1 = fx0 + (int32_t)cwin->frame.width;
-            int32_t fy1 = fy0 + (int32_t)cwin->frame.height;
-            int near_r = (ms.x >= fx1 - WM_RESIZE_GRIP_WIDTH && ms.x <= fx1);
-            int near_b = (ms.y >= fy1 - WM_RESIZE_GRIP_WIDTH && ms.y <= fy1);
-            int in_x = (ms.x >= fx0 && ms.x <= fx1);
-            int in_y = (ms.y >= fy0 && ms.y <= fy1);
-            if (cwin->resizable && in_x && in_y) {
-              if (near_r && near_b) ck = COMP_CURSOR_RESIZE_DIAG;
-              else if (near_r)      ck = COMP_CURSOR_RESIZE_H;
-              else if (near_b)      ck = COMP_CURSOR_RESIZE_V;
-            }
-            if (ck == COMP_CURSOR_ARROW && cwin->on_cursor_hint &&
-                ms.y >= fy0 && ms.y < fy1) {
-              ck = cwin->on_cursor_hint(cwin, ms.x - fx0, ms.y - fy0);
-            }
-            if (ck == COMP_CURSOR_ARROW && cwin->loading) {
-              ck = COMP_CURSOR_LOADING;
+          enum comp_cursor_kind ck = aguas_shell_cursor_hint(ds, ms.x, ms.y);
+          if (ck == COMP_CURSOR_ARROW) {
+            int overlay_active = desktop_overlay_active(ds);
+            struct gui_window *cwin = overlay_active ? NULL
+                                                     : compositor_window_at(ms.x, ms.y);
+            if (cwin) {
+              int32_t fx0 = cwin->frame.x;
+              int32_t fy0 = cwin->frame.y;
+              int32_t fx1 = fx0 + (int32_t)cwin->frame.width;
+              int32_t fy1 = fy0 + (int32_t)cwin->frame.height;
+              int near_r = (ms.x >= fx1 - WM_RESIZE_GRIP_WIDTH && ms.x <= fx1);
+              int near_b = (ms.y >= fy1 - WM_RESIZE_GRIP_WIDTH && ms.y <= fy1);
+              int in_x = (ms.x >= fx0 && ms.x <= fx1);
+              int in_y = (ms.y >= fy0 && ms.y <= fy1);
+              if (cwin->resizable && in_x && in_y) {
+                if (near_r && near_b) ck = COMP_CURSOR_RESIZE_DIAG;
+                else if (near_r)      ck = COMP_CURSOR_RESIZE_H;
+                else if (near_b)      ck = COMP_CURSOR_RESIZE_V;
+              }
+              if (ck == COMP_CURSOR_ARROW && cwin->on_cursor_hint &&
+                  ms.y >= fy0 && ms.y < fy1) {
+                ck = cwin->on_cursor_hint(cwin, ms.x - fx0, ms.y - fy0);
+              }
+              if (ck == COMP_CURSOR_ARROW && cwin->loading) {
+                ck = COMP_CURSOR_LOADING;
+              }
             }
           }
           compositor_set_cursor(ck);
@@ -137,10 +141,13 @@ int desktop_handle_mouse(struct desktop_session *ds) {
           } else if (context_menu_is_open() &&
               context_menu_handle_click(ms.x, ms.y)) {
             /* Click consumido pelo context menu. */
+          } else if (aguas_shell_handle_mouse_down(ds, ms.x, ms.y, mev.buttons)) {
+            /* Click consumed by Aguas do Brasil shell chrome / overlay. */
           } else if (ds->taskbar.menu_open &&
               taskbar_handle_menu_click(&ds->taskbar, ms.x, ms.y)) {
             /* Menu item was activated; event consumed */
-          } else if (ms.y >= (int32_t)(ds->screen_h - TASKBAR_HEIGHT)) {
+          } else if (comp2_theme()->shell_mode != CAPY_SHELL_AGUAS &&
+                     ms.y >= (int32_t)(ds->screen_h - TASKBAR_HEIGHT)) {
             taskbar_handle_click(&ds->taskbar, ms.x,
                                  ms.y - (int32_t)(ds->screen_h - TASKBAR_HEIGHT));
           } else {
@@ -171,11 +178,12 @@ int desktop_handle_mouse(struct desktop_session *ds) {
                  * compositor_show_window). */
                 compositor_minimize_window(win->id);
               } else if (compositor_hit_maximize_button(win, ms.x, ms.y)) {
-                /* Etapa F4 minimize/maximize (2026-05-03): toggle
-                 * maximize/restore. Subtrai a altura do taskbar para
-                 * o "fullscreen" nao cobrir a barra de tarefas. */
-                uint32_t avail = (ds->screen_h > TASKBAR_HEIGHT)
-                                 ? ds->screen_h - TASKBAR_HEIGHT
+                uint32_t dock_res =
+                    (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+                        ? (uint32_t)AGUAS_DOCK_SAFE_BOTTOM
+                        : (uint32_t)TASKBAR_HEIGHT;
+                uint32_t avail = (ds->screen_h > dock_res)
+                                 ? ds->screen_h - dock_res
                                  : ds->screen_h;
                 compositor_toggle_maximize_window(win->id, ds->screen_w,
                                                    avail);
@@ -208,7 +216,9 @@ int desktop_handle_mouse(struct desktop_session *ds) {
           }
         } else {
           int was_wm_drag = (ds->wm.drag_mode != WM_DRAG_NONE);
+          comp2_set_titlebar_press(0u, -1);
           wm_handle_mouse_up(&ds->wm);
+          (void)aguas_shell_handle_mouse_up(ds, ms.x, ms.y);
           if (!was_wm_drag && !desktop_overlay_active(ds)) {
             struct gui_event ev;
             ev.type = GUI_EVENT_MOUSE_UP;
@@ -242,6 +252,8 @@ int desktop_handle_mouse(struct desktop_session *ds) {
           if (inline_prompt_handle_click(ms.x, ms.y)) {
             compositor_invalidate_all();
           }
+        } else if (aguas_shell_handle_right_click(ds, ms.x, ms.y)) {
+          /* Right-click handled by Aguas shell chrome / Dock context menu. */
         } else {
           struct gui_window *rwin = NULL;
           if (context_menu_is_open()) context_menu_close();
@@ -262,14 +274,19 @@ int desktop_handle_mouse(struct desktop_session *ds) {
             ev.mouse.buttons = mev.buttons;
             ev.timestamp = 0;
             (void)gui_window_dispatch_event(&ev);
-          } else if (!rwin && ms.y < (int32_t)(ds->screen_h - TASKBAR_HEIGHT)) {
+          } else if (!rwin &&
+                     ((comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+                          ? (ms.y >= AGUAS_MENUBAR_H &&
+                             ms.y < (int32_t)(ds->screen_h - AGUAS_DOCK_SAFE_BOTTOM))
+                          : (ms.y < (int32_t)(ds->screen_h - TASKBAR_HEIGHT)))) {
             desktop_icons_handle_context(ms.x, ms.y);
           }
         }
       }
 
       if (mev.dz != 0) {
-        if (ds->taskbar.menu_open &&
+        if (aguas_shell_handle_scroll(ds, ms.x, ms.y, mev.dz)) {
+        } else if (ds->taskbar.menu_open &&
             taskbar_handle_menu_scroll(&ds->taskbar, ms.x, ms.y, mev.dz)) {
         } else if (!desktop_overlay_active(ds)) {
           struct gui_event ev;

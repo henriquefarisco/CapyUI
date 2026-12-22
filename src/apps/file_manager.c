@@ -22,6 +22,8 @@
 #include "apps/media_player.h"
 #include "media_path.h"
 #include "gui/compositor.h"
+#include "gui/compositor_assets_ids.h"
+#include "gui/compositor_v2.h"
 #include "gui/font.h"
 #include "gui/widget.h"
 #include "gui/inline_prompt.h"
@@ -40,6 +42,15 @@ struct file_manager_app g_fm;
 int g_fm_open = 0;
 char g_fm_delete_path[FM_PATH_MAX];
 uint16_t g_fm_delete_mode;
+
+#define FM_HIST_MAX 16
+static char g_fm_hist[FM_HIST_MAX][FM_PATH_MAX];
+static int g_fm_hist_len = 0;
+static int g_fm_hist_pos = -1;
+
+void file_manager_navigate_forward(struct file_manager_app *app);
+int file_manager_can_go_back(const struct file_manager_app *app);
+int file_manager_can_go_forward(void);
 
 /* ── forward decls for window callbacks defined below ────────────────── */
 
@@ -247,6 +258,9 @@ void file_manager_load_path(struct file_manager_app *app, const char *path,
   app->drag_start_y = 0;
   app->external_drag_over = -1;
   rc = vfs_listdir(path, fm_iter_cb, app);
+  if (rc == 0 && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    file_manager_aguas_prepare_thumbs(app);
+  }
   if (rc != 0) {
     fm_set_vfs_status(app,
                       APP_T("Falha ao listar", "List failed",
@@ -439,6 +453,40 @@ int fm_path_exists(const char *path) {
   return 1;
 }
 
+static int fm_is_protected_root_dir(const char *name) {
+  static const char *const k_protected[] = {
+      "system", "bin", "sbin", "etc", "var", "dev", "proc",
+      "boot", "lib", "usr", "tmp", "root", "sys", "run"};
+  if (!name) return 0;
+  for (size_t i = 0u; i < sizeof(k_protected) / sizeof(k_protected[0]); ++i) {
+    if (kstreq(name, k_protected[i])) return 1;
+  }
+  return 0;
+}
+
+int fm_path_is_allowed(const char *path) {
+  const char *home = fm_initial_path();
+  if (!path || path[0] != '/') return 0;
+  if (kstreq(path, "/") || kstreq(path, "/home")) return 0;
+  if (path[1] != '\0') {
+    char seg[64];
+    size_t i = 0u;
+    while (path[1u + i] && path[1u + i] != '/' && i + 1u < sizeof(seg)) {
+      seg[i] = path[1u + i];
+      i++;
+    }
+    seg[i] = '\0';
+    if (fm_is_protected_root_dir(seg)) return 0;
+  }
+  if (home && home[0] == '/' && !kstreq(home, "/")) {
+    if (fm_path_inside_or_same(path, home)) return 1;
+    if (fm_path_inside_or_same(path, "/Music")) return 1;
+    return 0;
+  }
+  if (fm_path_inside_or_same(path, "/Music")) return 1;
+  return fm_path_inside_or_same(path, "/home");
+}
+
 int fm_unique_path(struct file_manager_app *app, const char *base,
                    const char *suffix, char *out, size_t out_len) {
   char name[64];
@@ -462,10 +510,11 @@ int fm_unique_path(struct file_manager_app *app, const char *base,
 const char *fm_initial_path(void) {
   struct session_context *session = session_active();
   const struct user_record *user = session_user(session);
-  if (user && user->home[0]) {
+  if (user && user->home[0] && !kstreq(user->home, "/")) {
     return user->home;
   }
-  return "/";
+  if (fm_path_exists("/home/admin")) return "/home/admin";
+  return "/Music";
 }
 
 /* ── window lifecycle ────────────────────────────────────────────────── */
@@ -473,6 +522,8 @@ const char *fm_initial_path(void) {
 void file_manager_cleanup(void) {
   g_fm.window = NULL;
   g_fm_open = 0;
+  g_fm_hist_len = 0;
+  g_fm_hist_pos = -1;
   file_manager_display_list_reset();
 }
 
@@ -483,6 +534,10 @@ static void file_manager_on_close(struct gui_window *win) {
 
 static int fm_iter_cb(const char *name, uint16_t mode, void *ctx) {
   struct file_manager_app *app = (struct file_manager_app *)ctx;
+  if (!name || kstreq(name, ".") || kstreq(name, "..")) return 0;
+  if (fm_path_equal(app->current_path, "/") && fm_is_protected_root_dir(name)) {
+    return 0;
+  }
   if (app->entry_count >= FM_MAX_ENTRIES) return -1;
   struct fm_entry *e = &app->entries[app->entry_count++];
   kstrcpy(e->name, sizeof(e->name), name);
@@ -505,6 +560,13 @@ static void file_manager_window_resize(struct gui_window *win, uint32_t w,
   if (!win || !win->user_data) return;
   file_manager_display_list_reset();
   file_manager_paint((struct file_manager_app *)win->user_data);
+}
+
+static void file_manager_window_hover(struct gui_window *win, int32_t x,
+                                      int32_t y) {
+  if (!win || !win->user_data) return;
+  file_manager_aguas_handle_hover((struct file_manager_app *)win->user_data,
+                                  x, y);
 }
 
 static void file_manager_window_mouse(struct gui_window *win, int32_t x, int32_t y,
@@ -550,30 +612,91 @@ static void file_manager_window_scroll(struct gui_window *win, int32_t delta) {
     app->scroll_offset = (app->entry_count > 0) ? app->entry_count - 1 : 0;
   if (app->scroll_offset < 0)
     app->scroll_offset = 0;
-  if (app->scroll_offset != old_offset)
-    fm_invalidate_list_area(app);
+  if (app->scroll_offset != old_offset) {
+    if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+      compositor_invalidate(app->window->id);
+    } else {
+      fm_invalidate_list_area(app);
+    }
+  }
+}
+
+static void fm_hist_push(const char *path) {
+  if (!path || !path[0]) return;
+  if (g_fm_hist_pos >= 0 && g_fm_hist_pos < g_fm_hist_len &&
+      kstreq(g_fm_hist[g_fm_hist_pos], path)) {
+    return;
+  }
+  g_fm_hist_len = g_fm_hist_pos + 1;
+  if (g_fm_hist_len >= FM_HIST_MAX) {
+    for (int i = 1; i < FM_HIST_MAX; ++i) {
+      kstrcpy(g_fm_hist[i - 1], FM_PATH_MAX, g_fm_hist[i]);
+    }
+    g_fm_hist_len = FM_HIST_MAX - 1;
+  }
+  kstrcpy(g_fm_hist[g_fm_hist_len], FM_PATH_MAX, path);
+  g_fm_hist_pos = g_fm_hist_len;
+  g_fm_hist_len++;
+}
+
+int file_manager_can_go_back(const struct file_manager_app *app) {
+  return (g_fm_hist_pos > 0) || (app && app->previous_path[0] != '\0');
+}
+
+int file_manager_can_go_forward(void) {
+  return (g_fm_hist_pos >= 0 && g_fm_hist_pos + 1 < g_fm_hist_len) ? 1 : 0;
 }
 
 void file_manager_navigate(struct file_manager_app *app, const char *path) {
   if (!app || !path) return;
+  if (!fm_path_is_allowed(path)) {
+    fm_set_status(app,
+                  APP_T("Pasta do sistema protegida",
+                        "System folder protected",
+                        "Carpeta del sistema protegida"),
+                  0x00F38BA8u);
+    fm_invalidate_status_bar(app);
+    return;
+  }
   if (app->current_path[0] && !kstreq(app->current_path, path)) {
     kstrcpy(app->previous_path, FM_PATH_MAX, app->current_path);
   }
+  fm_hist_push(path);
   file_manager_load_path(app, path, 0);
 }
 
 void file_manager_navigate_back(struct file_manager_app *app) {
   char target[FM_PATH_MAX];
   char current[FM_PATH_MAX];
-  if (!app || !app->previous_path[0]) return;
+  if (!app) return;
+  if (g_fm_hist_pos > 0) {
+    kstrcpy(app->previous_path, FM_PATH_MAX, app->current_path);
+    g_fm_hist_pos--;
+    file_manager_load_path(app, g_fm_hist[g_fm_hist_pos], 0);
+    return;
+  }
+  if (!app->previous_path[0]) return;
   kstrcpy(current, FM_PATH_MAX, app->current_path);
   kstrcpy(target, FM_PATH_MAX, app->previous_path);
   file_manager_load_path(app, target, 0);
   kstrcpy(app->previous_path, FM_PATH_MAX, current);
 }
 
+void file_manager_navigate_forward(struct file_manager_app *app) {
+  if (!app || !file_manager_can_go_forward()) return;
+  kstrcpy(app->previous_path, FM_PATH_MAX, app->current_path);
+  g_fm_hist_pos++;
+  file_manager_load_path(app, g_fm_hist[g_fm_hist_pos], 0);
+}
+
 void file_manager_navigate_up(struct file_manager_app *app) {
   if (!app) return;
+  const char *home = fm_initial_path();
+  if (home && fm_path_equal(app->current_path, home)) return;
+  if (fm_path_equal(app->current_path, "/Music")) {
+    if (home && fm_path_is_allowed(home)) file_manager_navigate(app, home);
+    return;
+  }
   /* Find last '/' in current_path and truncate */
   size_t len = kstrlen(app->current_path);
   if (len <= 1) return; /* already at root */
@@ -585,6 +708,7 @@ void file_manager_navigate_up(struct file_manager_app *app) {
   char parent[FM_PATH_MAX];
   for (size_t i = 0; i < len; i++) parent[i] = app->current_path[i];
   parent[len] = '\0';
+  if (!fm_path_is_allowed(parent)) return;
   file_manager_navigate(app, parent);
 }
 
@@ -603,15 +727,24 @@ void file_manager_open(void) {
   file_manager_cleanup();
   kmemzero(&g_fm, sizeof(g_fm));
 
-  g_fm.window = compositor_create_window("File Manager", 80, 60,
-                                         500 + 120 * (scale - 1),
-                                         400 + 120 * (scale - 1));
+  uint32_t win_w = 500u + 120u * (scale - 1u);
+  uint32_t win_h = 400u + 120u * (scale - 1u);
+  if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    if (win_w < 740u) win_w = 740u;
+    if (win_h < 472u) win_h = 472u;
+  }
+  g_fm.window = compositor_create_window("File Manager", 80, 76, win_w, win_h);
   if (!g_fm.window) return;
+  g_fm.window->app_plaque_id = CAPY_PLAQUE_FILES;
+  g_fm.window->glass_style =
+      (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) ? CAPY_GLASS_LIGHT
+                                                      : CAPY_GLASS_NONE;
   g_fm.window->bg_color = theme->window_bg;
   g_fm.window->border_color = theme->window_border;
   g_fm.window->user_data = &g_fm;
   g_fm.window->on_paint = file_manager_window_paint;
   g_fm.window->on_mouse = file_manager_window_mouse;
+  g_fm.window->on_hover = file_manager_window_hover;
   g_fm.window->capture_mouse = 1;
   g_fm.window->on_scroll = file_manager_window_scroll;
   g_fm.window->on_close = file_manager_on_close;
@@ -644,6 +777,7 @@ void file_manager_handle_click(struct file_manager_app *app, int32_t x, int32_t 
   int rc = 0;
   int32_t toolbar_x = 0, button_w = 0, button_gap = 0;
   if (!app) return;
+  if (file_manager_aguas_handle_click(app, x, y) == 0) return;
   if (app->window) {
     fm_toolbar_layout(app->window->surface.width, &toolbar_x,
                       &button_w, &button_gap);

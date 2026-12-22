@@ -1,4 +1,4 @@
-# CapyUI Makefile — 2.27.0 — bundled music playlist; widget ABI remains 2.22
+# CapyUI Makefile — 0.29.0-alpha — Aguas do Brasil shell; widget ABI remains 2.22
 #
 # CapyUI owns and publishes its own capypkg modules. The build does NOT
 # touch CapyOS sources. After the alpha.241 migration the desktop session
@@ -104,7 +104,7 @@ test: $(TEST_BIN) $(BUILD_DIR)/test_media_path
 lint:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only $(SRC_WIDGET)
 	git -c core.whitespace=cr-at-eol diff --check
-	test "$(VERSION)" = "2.29.0"
+	test "$(VERSION)" = "0.29.0-alpha"
 
 security:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -fsyntax-only $(SRC_WIDGET)
@@ -114,8 +114,8 @@ security:
 # definitions must equal the count of call-sites and both must equal the
 # documented total. Bump this number (and the docs) when adding tests.
 version-check:
-	test "$(VERSION)" = "2.29.0"
-	grep -q "Version: 2.29.0" README.md
+	test "$(VERSION)" = "0.29.0-alpha"
+	grep -q "Version: 0.29.0-alpha" README.md
 	test "$$(grep -cE '^  test_[a-z0-9_]+\(\);' tests/test_widget_contracts.c)" = "348"
 	test "$$(grep -cE '^static void test_[a-z0-9_]+\(void\)' tests/test_widget_contracts.c)" = "348"
 

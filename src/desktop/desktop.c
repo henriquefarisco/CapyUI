@@ -1,7 +1,9 @@
 #include "gui/desktop.h"
 #include "gui/desktop_runtime.h"
 #include "gui/compositor.h"
+#include "gui/compositor_v2.h"
 #include "gui/taskbar.h"
+#include "internal/aguas_shell.h"
 #include "gui/terminal.h"
 #include "gui/font.h"
 #include "gui/event.h"
@@ -28,6 +30,7 @@
 #include "lang/app_language.h"
 #include "net/stack.h"
 #include "arch/x86_64/apic.h"
+#include "arch/x86_64/framebuffer_console.h"
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
 #include "kernel/scheduler_work.h"
 #endif
@@ -63,7 +66,9 @@ static void desktop_terminal_prompt(struct terminal *term) {
   if (!term) return;
   shell_build_prompt(user, g_menu_desktop ? g_menu_desktop->settings : NULL,
                      cwd, prompt, sizeof(prompt));
+  terminal_write_string(term, "\x1B[92m");
   terminal_write_string(term, prompt[0] ? prompt : "$ ");
+  terminal_write_string(term, "\x1B[0m");
 }
 
 static void desktop_shell_begin_terminal_output(struct terminal *term) {
@@ -101,7 +106,7 @@ static void desktop_terminal_key(struct gui_window *win, uint32_t keycode,
    * outputs (help-any, logs) stay fully readable: PgUp/PgDn by a page,
    * Up/Down by a line. Typing any printable snaps back to the live
    * screen (terminal_handle_key resets scroll_offset). */
-  if (keycode >= 0x80) {
+  if (keycode >= 0x100u) {
     uint32_t page = term->rows > 1u ? term->rows - 1u : 1u;
     switch (keycode) {
       case KEY_PGUP: terminal_scroll_up(term, page); break;
@@ -174,7 +179,8 @@ int desktop_session_health_snapshot(const struct desktop_session *ds,
   out->cursor_valid = ds->cursor_valid ? 1 : 0;
   out->taskbar_ready = ds->taskbar.window ? 1 : 0;
   out->overlay_active = inline_prompt_is_open() || context_menu_is_open() ||
-                        ds->taskbar.menu_open;
+                        ds->taskbar.menu_open ||
+                        aguas_shell_is_overlay_active();
   out->taskbar_menu_open = ds->taskbar.menu_open ? 1 : 0;
   out->window_manager_drag_active =
       (ds->wm.drag_mode != WM_DRAG_NONE) ? 1 : 0;
@@ -217,12 +223,13 @@ static void desktop_apply_theme(struct desktop_session *ds) {
   const char *theme = NULL;
   const struct gui_theme_palette *palette = NULL;
   if (!ds) return;
-  theme = (ds->settings && ds->settings->theme[0]) ? ds->settings->theme : "capyos";
+  theme = (ds->settings && ds->settings->theme[0]) ? ds->settings->theme : "aguas-claro";
   compositor_apply_theme(theme, ds->screen_w, ds->screen_h);
   palette = compositor_theme();
   ds->wallpaper_color = palette->wallpaper;
   kstrcpy(ds->theme_name, sizeof(ds->theme_name), theme);
   compositor_set_wallpaper(palette->wallpaper);
+  aguas_shell_sync_settings(ds);
   ds->taskbar.bg_color = palette->taskbar_bg;
   ds->taskbar.fg_color = palette->taskbar_fg;
   ds->taskbar.highlight_color = palette->taskbar_highlight;
@@ -235,6 +242,8 @@ static void desktop_apply_theme(struct desktop_session *ds) {
     ds->taskbar.menu_popup->border_color = palette->window_border;
   }
   if (ds->active_terminal) {
+    ds->active_terminal->default_fg = palette->terminal_fg;
+    ds->active_terminal->default_bg = palette->terminal_bg;
     terminal_set_color(ds->active_terminal, palette->terminal_fg, palette->terminal_bg);
     if (ds->active_terminal->window) {
       ds->active_terminal->window->bg_color = palette->terminal_bg;
@@ -334,18 +343,12 @@ static void menu_action_logout(void *user_data) {
 
 static void menu_action_reboot(void *user_data) {
   (void)user_data;
-  extern void desktop_stop(void);
-  desktop_stop();
-  extern void kernel_request_reboot(void);
-  kernel_request_reboot();
+  (void)desktop_request_reboot();
 }
 
 static void menu_action_shutdown(void *user_data) {
   (void)user_data;
-  extern void desktop_stop(void);
-  desktop_stop();
-  extern void kernel_request_shutdown(void);
-  kernel_request_shutdown();
+  (void)desktop_request_shutdown();
 }
 
 /* ------------------------------------------------------------------ *
@@ -492,9 +495,25 @@ void desktop_init(struct desktop_session *ds, uint32_t *fb, uint32_t w,
   gui_event_init();
   widget_system_init();
   compositor_init(fb, w, h, pitch);
+  if (settings && settings->display_width >= 640u &&
+      settings->display_height >= 480u &&
+      (settings->display_width != w || settings->display_height != h)) {
+    if (kernel_desktop_set_resolution(settings->display_width,
+                                      settings->display_height) == 0) {
+      fb = kernel_desktop_get_fb();
+      w = kernel_desktop_get_width();
+      h = kernel_desktop_get_height();
+      pitch = kernel_desktop_get_pitch();
+      ds->framebuffer = fb;
+      ds->screen_w = w;
+      ds->screen_h = h;
+      ds->pitch = pitch;
+    }
+  }
   taskbar_init(&ds->taskbar, w, h);
   wm_init(&ds->wm, w, h);
   desktop_apply_theme(ds);
+  aguas_shell_init(ds);
 
   /* Etapa UX W7-ish (2026-05-03): wallpaper renderiza os icons da pasta
    * Desktop do user (a la Desktop do W7/Ubuntu). A pasta <home>/Desktop e
@@ -510,13 +529,17 @@ void desktop_init(struct desktop_session *ds, uint32_t *fb, uint32_t w,
      * Desktop/Documents/Personal/Professional and only Desktop belongs on
      * the wallpaper. Fall back to the home root when no user home exists. */
     char desktop_path[160];
-    const char *icons_path = home;
+    const char *icons_path =
+        (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) ? "" : home;
     if (user && user->home[0]) {
       kstrcpy(desktop_path, sizeof(desktop_path), home);
       kbuf_append(desktop_path, sizeof(desktop_path), "/Desktop");
       icons_path = desktop_path;
     }
-    desktop_icons_init(icons_path, TASKBAR_HEIGHT);
+    desktop_icons_init(icons_path,
+                       (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+                           ? (uint32_t)AGUAS_DOCK_SAFE_BOTTOM
+                           : TASKBAR_HEIGHT);
     compositor_set_desktop_callback(desktop_icons_paint);
   }
 
@@ -612,12 +635,24 @@ void desktop_open_terminal_here(const char *target_path) {
   if (g_menu_desktop) desktop_open_terminal(g_menu_desktop);
 }
 
+static uint32_t term_snap_dim(uint32_t val, uint32_t lo, uint32_t hi,
+                              uint32_t max_v, uint32_t step, uint32_t floor_v) {
+  if (val < lo) val = lo;
+  if (val > hi) val = hi;
+  if (val > max_v) val = max_v;
+  val = ((val + step / 2u) / step) * step;
+  if (val > max_v) val = (max_v / step) * step;
+  return val < floor_v ? floor_v : val;
+}
+
 void desktop_open_terminal(struct desktop_session *ds) {
-  uint8_t scale = compositor_ui_scale();
-  int32_t margin_x = 28 + 24 * (scale - 1);
-  int32_t margin_y = 28 + 16 * (scale - 1);
-  uint32_t width = 0;
-  uint32_t height = 0;
+  int aguas = (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS);
+  uint32_t top_pad = aguas ? (uint32_t)AGUAS_MENUBAR_H : 0u;
+  uint32_t bot_pad = aguas ? (uint32_t)AGUAS_DOCK_SAFE_BOTTOM
+                           : (uint32_t)TASKBAR_HEIGHT;
+  uint32_t title_h = compositor_window_title_height();
+  uint32_t usable_h, max_w, max_h, width, height;
+  int32_t win_x, win_y;
   if (!ds) return;
 
   /* If already open, just focus the existing window */
@@ -628,33 +663,53 @@ void desktop_open_terminal(struct desktop_session *ds) {
   }
 
   g_terminal_open = 0;
-
-  width = ds->screen_w > (uint32_t)(margin_x * 2)
-              ? ds->screen_w - (uint32_t)(margin_x * 2)
-              : ds->screen_w;
-  height = ds->screen_h > (uint32_t)(margin_y * 2 + TASKBAR_HEIGHT)
-               ? ds->screen_h - (uint32_t)(margin_y * 2 + TASKBAR_HEIGHT)
-               : ds->screen_h - TASKBAR_HEIGHT;
+  usable_h = (ds->screen_h > top_pad + bot_pad)
+                 ? (ds->screen_h - top_pad - bot_pad)
+                 : ds->screen_h;
+  max_w = ds->screen_w > 64u ? ds->screen_w - 64u : ds->screen_w;
+  max_h = usable_h > title_h + 32u
+              ? usable_h - title_h - 32u
+              : (usable_h > title_h ? usable_h - title_h : 200u);
+  width = term_snap_dim((ds->screen_w * 56u + 50u) / 100u, 640u, 960u, max_w,
+                        (uint32_t)FONT_GLYPH_WIDTH, 320u);
+  height = term_snap_dim((usable_h * 66u + 50u) / 100u, 288u, 544u, max_h,
+                         (uint32_t)FONT_GLYPH_HEIGHT, 192u);
+  win_x = ds->screen_w > width ? (int32_t)((ds->screen_w - width) / 2u) : 8;
+  {
+    uint32_t total_h = title_h + height;
+    int32_t top_y = (int32_t)top_pad +
+                    (usable_h > total_h ? (int32_t)((usable_h - total_h) / 2u) : 8);
+    int32_t min_y = (int32_t)(top_pad + title_h + 8u);
+    int32_t max_y = (ds->screen_h > bot_pad + height + 8u)
+                        ? (int32_t)(ds->screen_h - bot_pad - height - 8u)
+                        : min_y;
+    win_y = top_y + (int32_t)title_h;
+    if (win_y < min_y) win_y = min_y;
+    if (win_y > max_y) win_y = max_y;
+  }
 
   {
     struct gui_window *win = compositor_create_window(
-        "Terminal", margin_x, margin_y, width, height);
+        "Terminal", win_x, win_y, width, height);
     if (!win) return;
+    win->app_plaque_id = CAPY_PLAQUE_TERMINAL;
+    win->glass_style = aguas ? CAPY_GLASS_DARK : CAPY_GLASS_NONE;
     compositor_show_window(win->id);
     compositor_focus_window(win->id);
     taskbar_add_window(&ds->taskbar, win->id, "Terminal");
     taskbar_set_focused(&ds->taskbar, win->id);
 
     terminal_init(&g_desktop_terminal, win);
-    terminal_set_color(&g_desktop_terminal, compositor_theme()->terminal_fg,
-                       compositor_theme()->terminal_bg);
+    g_desktop_terminal.default_fg = compositor_theme()->terminal_fg;
+    g_desktop_terminal.default_bg = compositor_theme()->terminal_bg;
+    terminal_set_color(&g_desktop_terminal, g_desktop_terminal.default_fg,
+                       g_desktop_terminal.default_bg);
     terminal_clear(&g_desktop_terminal);
-    terminal_write_string(&g_desktop_terminal, "CapyOS Desktop Terminal\n");
-    terminal_write_string(&g_desktop_terminal,
-                          "Type 'exit' to close this terminal window.\n");
-    terminal_write_string(&g_desktop_terminal, "Type 'bye' to log out.\n");
-    terminal_write_string(&g_desktop_terminal,
-                          "Scroll: mouse wheel / PgUp / PgDn.\n\n");
+    terminal_write_string(&g_desktop_terminal, "\x1B[92mCapyOS Desktop\x1B[0m - Terminal\n");
+    terminal_write_string(&g_desktop_terminal, APP_T(
+        "Digite 'exit' para fechar este terminal.\nDigite 'bye' para encerrar a sessao.\nUse a roda do mouse (ou PgUp/PgDn) para rolar.\n\n",
+        "Type 'exit' to close this terminal window.\nType 'bye' to log out.\nScroll: mouse wheel / PgUp / PgDn.\n\n",
+        "Escribe 'exit' para cerrar esta terminal.\nEscribe 'bye' para cerrar la sesion.\nRueda del raton / PgUp / PgDn para desplazar.\n\n"));
     desktop_terminal_prompt(&g_desktop_terminal);
     terminal_set_output_callback(&g_desktop_terminal, desktop_terminal_command, NULL);
     win->user_data = &g_desktop_terminal;
@@ -675,6 +730,15 @@ void desktop_handle_input(struct desktop_session *ds, uint32_t keycode,
   struct gui_window *focused = NULL;
   if (!ds) return;
 
+  if (inline_prompt_is_open()) {
+    if (inline_prompt_handle_key(keycode, ch)) {
+      compositor_invalidate_all();
+      return;
+    }
+  }
+  if (aguas_shell_handle_key(ds, keycode, ch)) {
+    return;
+  }
   if (keycode == KEY_SUPER) {
     if (inline_prompt_is_open()) return;
     if (context_menu_is_open()) context_menu_close();
@@ -682,16 +746,7 @@ void desktop_handle_input(struct desktop_session *ds, uint32_t keycode,
     compositor_invalidate_all();
     return;
   }
-
-  /* Etapa UX W7-ish (2026-05-03): inline_prompt absorve teclas
-   * antes do dispatch normal (Enter/Esc/Backspace/printable). Util
-   * para Rename/New no desktop_icons + file_manager. */
-  if (inline_prompt_is_open()) {
-    if (inline_prompt_handle_key(keycode, ch)) {
-      compositor_invalidate_all();
-      return;
-    }
-  }
+  if (context_menu_is_open() && context_menu_handle_key(keycode, ch)) return;
   if (desktop_handle_overlay_escape(ds, keycode, ch)) return;
   if (ds->taskbar.menu_open &&
       taskbar_handle_menu_key(&ds->taskbar, keycode, ch)) {
@@ -719,14 +774,51 @@ void desktop_handle_input(struct desktop_session *ds, uint32_t keycode,
 
 int desktop_run_frame(struct desktop_session *ds) {
   int work_done = 0;
+  uint32_t cw = 0u, ch = 0u;
   if (!ds || !ds->active) return 0;
+  compositor_screen_size(&cw, &ch);
+  if (cw >= 640u && ch >= 480u &&
+      (cw != ds->screen_w || ch != ds->screen_h)) {
+    uint32_t max_w = compositor_max_windows();
+    ds->framebuffer = kernel_desktop_get_fb();
+    ds->screen_w = cw;
+    ds->screen_h = ch;
+    ds->pitch = kernel_desktop_get_pitch();
+    ds->wm.screen_w = cw;
+    ds->wm.screen_h = ch;
+    mouse_set_bounds((int32_t)cw, (int32_t)ch);
+    ds->cursor_valid = 0;
+    for (uint32_t i = 0u; i < max_w; ++i) {
+      struct gui_window *w = compositor_window_at_index(i);
+      if (!w || !w->decorated || !w->visible) continue;
+      int32_t nx = w->frame.x;
+      int32_t ny = w->frame.y;
+      if (nx + (int32_t)w->frame.width > (int32_t)cw) {
+        nx = (int32_t)cw - (int32_t)w->frame.width;
+      }
+      if (ny + (int32_t)w->frame.height >
+          (int32_t)ch - AGUAS_DOCK_SAFE_BOTTOM) {
+        ny = (int32_t)ch - AGUAS_DOCK_SAFE_BOTTOM - (int32_t)w->frame.height;
+      }
+      if (nx < 8) nx = 8;
+      if (ny < AGUAS_MENUBAR_H + 4) ny = AGUAS_MENUBAR_H + 4;
+      if (nx != w->frame.x || ny != w->frame.y) {
+        compositor_move_window(w->id, nx, ny);
+      }
+    }
+    compositor_invalidate_all();
+    work_done = 1;
+  }
   if (ds->settings) {
-    const char *theme = ds->settings->theme[0] ? ds->settings->theme : "capyos";
+    const char *theme =
+        ds->settings->theme[0] ? ds->settings->theme : "aguas-claro";
     if (!kstreq(ds->theme_name, theme)) {
       desktop_apply_theme(ds);
       work_done = 1;
     }
+    aguas_shell_sync_settings(ds);
   }
+  aguas_shell_tick(ds);
 
   if (desktop_handle_mouse(ds)) work_done = 1;
   desktop_sample_dispatcher_health(ds);
@@ -782,6 +874,7 @@ int desktop_run_frame(struct desktop_session *ds) {
 
 void desktop_shutdown(struct desktop_session *ds) {
   if (!ds) return;
+  aguas_shell_shutdown(ds);
   compositor_shutdown();
   /* Reset taskbar menu popup pointer (compositor_init will free the surface) */
   ds->taskbar.menu_popup = NULL;

@@ -89,6 +89,7 @@ const char *fm_basename(const char *path);
 int fm_path_equal(const char *a, const char *b);
 int fm_path_inside_or_same(const char *dir, const char *path);
 int fm_path_exists(const char *path);
+int fm_path_is_allowed(const char *path);
 int fm_unique_path(struct file_manager_app *app, const char *base,
                    const char *suffix, char *out, size_t out_len);
 const char *fm_initial_path(void);
@@ -107,6 +108,12 @@ int fm_drop_target_dir_at(struct file_manager_app *app, int32_t screen_x,
 
 void file_manager_load_path(struct file_manager_app *app, const char *path,
                             int preserve_status);
+int file_manager_aguas_paint(struct file_manager_app *app);
+int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
+                                    int32_t y);
+void file_manager_aguas_handle_hover(struct file_manager_app *app, int32_t x,
+                                     int32_t y);
+void file_manager_aguas_prepare_thumbs(struct file_manager_app *app);
 void file_manager_navigate_back(struct file_manager_app *app);
 void file_manager_navigate_up(struct file_manager_app *app);
 void file_manager_cleanup(void);

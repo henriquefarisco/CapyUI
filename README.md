@@ -1,59 +1,48 @@
 # CapyUI
 
-Version: 2.29.0
+Version: 0.29.0-alpha
 
-CapyUI owns portable widget primitives and interaction contracts for CapyOS services. As of `1.0.0` the `capy-ui-widget` ABI is **frozen**: minor releases stay additive, breaking changes require a major bump per `docs/roadmap/contracts/deprecation-policy.md`.
+> **Nota sobre estágio alpha:** nenhum pacote de desktop, camada visual ou aplicativo atingiu versão `1.0` estável ainda — todos permanecem em **fase alpha**. A numeração de pacote passou da série histórica `2.x` (`v2.29.0`, preservada como tag imutável) para `0.29.0-alpha`, mantendo compatibilidade retroativa da ABI `capy-ui-widget v2.22` e `capy-ui-desktop-session v1`.
 
-## CapyOS reference version
+---
 
-Pinned for this release: `0.10.0-alpha.1+20260903` (authoritative pin: `docs/compatibility.md`). Since 0.7.0 CapyUI also publishes the `org.capyos.ui.desktop-session` capypkg module (compositor session, window manager, apps) in addition to `org.capyos.ui.widget-core`. Update this together with `docs/compatibility.md` whenever the CapyOS core version, ABI or canonical manifest format changes.
+## 🇧🇷 Português
 
-Cross-repo authoritative references:
+**CapyUI** é o repositório proprietário do modelo retido de widgets (`org.capyos.ui.widget-core`), da sessão de desktop **Águas do Brasil** (`org.capyos.ui.desktop-session`) e dos aplicativos nativos do CapyOS.
 
-- `CapyOS/docs/reference/integration/compatibility-matrix.md`
-- `CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md`
-- `CapyOS/docs/operations/manual-module-deploy-runbook.md`
+- **Destaques recentes:**
+  - **Central de Programas (`software_center.c`):** visual Águas do Brasil (claro/escuro) com aviso multilíngue (PT-BR/EN/ES) informando que listas de softwares confiáveis serão adicionadas em breve.
+  - **Editor de Texto (`text_editor.c` + `text_editor_save_dialog.c`):** diálogo **Salvar como...** para arquivos sem diretório (`untitled.txt`), atalhos de pasta, validação e suporte a UTF-8 acentuado e `Ctrl+S`.
+  - **Ícones da Área de Trabalho e renomeação:** ícones vetoriais arredondados de pasta/arquivo com rótulos `Noto Sans` legíveis, validação de nomes e `inline_prompt` adaptado ao tema.
+  - **Teclado ABNT2 e acessibilidade:** decodificação CSI sem colisão com acentos (`á`, `é`, `ç`, `Ç`, `ã`, `ô`, `ê`), `Alt+Tab`, `Alt+F4`, `Ctrl+S` e navegação por teclado.
+  - **Dock contínuo:** `DOCK_GAP=12` com ampliação suave ao percorrer os vãos.
 
-## Validation
+## 🇺🇸 English
+
+**CapyUI** owns the portable retained widget model (`org.capyos.ui.widget-core`), the **Águas do Brasil** desktop session (`org.capyos.ui.desktop-session`), and built-in desktop apps for CapyOS. All desktop, visual, and app packages remain in **alpha stage** (historical `v2.x` tags track `capy-ui-widget v2.22` ABI evolution and pinned refs in `release_siblings.env`).
+
+## 🇪🇸 Español
+
+**CapyUI** gestiona el modelo portátil de widgets (`org.capyos.ui.widget-core`), la sesión de escritorio **Águas do Brasil** (`org.capyos.ui.desktop-session`) y las aplicaciones integradas de CapyOS. Todos los componentes visuales, de escritorio y aplicaciones permanecen en **fase alpha** (las etiquetas históricas `v2.x` rastrean la evolución ABI `capy-ui-widget v2.22`).
+
+---
+
+## Capturas / Screenshots
+
+Veja capturas reais em [`../CapyOS/docs/screenshots/CapyUI/aguas-2.0/`](../CapyOS/docs/screenshots/CapyUI/aguas-2.0/) (`desktop-aguas.png`, `context-menu-aguas.png`, `dock-hover-gap.png`, `capyai-action.png`, `media-player-multiapp.png`).
+
+## Referências Cross-Repo / Cross-Repo References
+
+- [`docs/compatibility.md`](docs/compatibility.md)
+- [`../CapyOS/docs/reference/integration/compatibility-matrix.md`](../CapyOS/docs/reference/integration/compatibility-matrix.md)
+- [`../CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md`](../CapyOS/docs/reference/integration/capypkg-publisher-manifest-format.md)
+
+## Validação & Empacotamento / Validation & Packaging
 
 ```sh
 make validate
-```
-
-The release gate compiles with strict C warnings, runs widget contract tests, checks release metadata and verifies hardened compile flags.
-
-## capypkg release assets
-
-```sh
+make lint-desktop-session CAPYOS_INCLUDE=../CapyOS/include
 make package
 ```
 
-`make package` emits the assets consumed by the CapyOS first-boot wizard under `build/capypkg/`:
-
-- `org.capyos.ui.widget-core.bin`
-- `org.capyos.ui.widget-core.manifest`
-- `org.capyos.ui.desktop-session.bin`
-- `org.capyos.ui.desktop-session.manifest`
-- `modules-index.txt`
-
-Asset filenames are intentionally version-less inside each GitHub Release. The published `modules-index.txt` uses tag-pinned payload URLs:
-
-```
-https://github.com/<owner>/CapyUI/releases/download/v2.24.2/modules-index.txt
-```
-
-The semantic `version=` field inside each `.manifest` still comes from the `VERSION` file in this repo, so `capypkg` knows when to upgrade.
-
-This Makefile **does not touch CapyOS sources**: the desktop session lives entirely in this repo after the alpha.241 migration.
-
-## Automatic deploy
-
-Every push to `main` triggers `.github/workflows/release-artifacts.yml`, which:
-
-1. runs `make validate` and `make package`,
-2. moves the rolling `latest` git tag to the current commit,
-3. republishes the GitHub Release `latest` with the new `.bin/.manifest/modules-index.txt` assets and marks it as the latest release.
-
-CapyOS first-boot releases should pin the index URL to a semver release tag, for example `https://github.com/<owner>/CapyUI/releases/download/v2.24.2/modules-index.txt`. This avoids an extra GitHub `latest` redirect during kernel-space module installation.
-
-To freeze a semver release, push a `v*` tag (for example `v2.24.2`). The same workflow publishes that immutable release and marks it as Latest. A manual `workflow_dispatch` is fail-closed: it accepts only `latest` or a valid `v<semver>` tag, checks out that exact tag (or the triggering SHA for `latest`), verifies tag/version identity and packages with the same `PUBLISH_TAG` used by the release.
+`make package` gera em `build/capypkg/`: `org.capyos.ui.widget-core.{bin,manifest}`, `org.capyos.ui.desktop-session.{bin,manifest}` e `modules-index.txt`.

@@ -319,6 +319,22 @@ void kernel_request_shutdown(void) {
   g_shutdown_requested = 1;
 }
 
+int desktop_request_reboot(void) {
+  if (!g_desktop_active) return -1;
+  g_shutdown_requested = 0;
+  kernel_request_reboot();
+  desktop_stop();
+  return 0;
+}
+
+int desktop_request_shutdown(void) {
+  if (!g_desktop_active) return -1;
+  g_reboot_requested = 0;
+  kernel_request_shutdown();
+  desktop_stop();
+  return 0;
+}
+
 static inline void desktop_idle_wait_cpu(void) {
   uint64_t start = pit_ticks();
   uint32_t spins = 0;
@@ -455,6 +471,7 @@ int desktop_runtime_start(struct shell_context *ctx) {
   uint32_t pitch = kernel_desktop_get_pitch();
   if (!fb || w == 0 || h == 0) { fbcon_print("Error: no framebuffer.\n"); return -1; }
 
+  fbcon_set_visual_muted(1);
   mouse_ps2_init();
   g_desktop_gui_session_smoke_announced = 0;
   g_desktop_mouse_events_smoke_announced = 0;
@@ -469,6 +486,7 @@ int desktop_runtime_start(struct shell_context *ctx) {
   desktop_init(&g_desktop, fb, w, h, pitch, ctx ? ctx->settings : NULL);
   desktop_open_terminal(&g_desktop);
   if (desktop_scheduler_adopt_current() != 0) {
+    fbcon_set_visual_muted(0);
     fbcon_print("Error: desktop scheduler unavailable.\n");
     desktop_shutdown(&g_desktop);
     g_desktop_shell_ctx = NULL;
@@ -508,6 +526,8 @@ int desktop_runtime_start(struct shell_context *ctx) {
 #endif
 #ifdef CAPYOS_ANTIFREEZE_SMOKE
   antifreeze_smoke_start();
+#elif defined(CAPYOS_COMPOSITOR_V2_SMOKE)
+  /* Compositor v2 visual & 60 FPS telemetry smoke drives frames inside the loop. */
 #elif defined(CAPYOS_MEDIA_PLAYER_SMOKE)
   (void)media_player_smoke_start();
 #endif
@@ -526,6 +546,8 @@ int desktop_runtime_start(struct shell_context *ctx) {
    * from a VT100 arrow-key escape sequence (ESC [ A/B/C/D).
    * escape_state: 0 = idle, 1 = saw ESC, 2 = saw ESC+[ */
   int escape_state = 0;
+  uint32_t csi_param = 0u;
+  int csi_has_digit = 0;
   uint64_t last_frame_us = 0;
 
   while (g_desktop_active) {
@@ -579,44 +601,66 @@ int desktop_runtime_start(struct shell_context *ctx) {
     for (unsigned keys = 0; keys < 32 && kernel_input_trygetc(&ch); ++keys) {
       had_activity = 1;
       if (escape_state == 2) {
-        escape_state = 0;
-        switch (ch) {
-          case 'A': desktop_handle_input(&g_desktop, KEY_UP, 0); break;
-          case 'B': desktop_handle_input(&g_desktop, KEY_DOWN, 0); break;
-          case 'C': desktop_handle_input(&g_desktop, KEY_RIGHT, 0); break;
-          case 'D': desktop_handle_input(&g_desktop, KEY_LEFT, 0); break;
-          default: break;
+        if (ch >= '0' && ch <= '9') {
+          csi_param = csi_param * 10u + (uint32_t)(ch - '0');
+          csi_has_digit = 1;
+          continue;
         }
+        escape_state = 0;
+        if (ch == '~' && csi_has_digit) {
+          switch (csi_param) {
+            case 1u: desktop_handle_input(&g_desktop, KEY_HOME, 0); break;
+            case 2u: desktop_handle_input(&g_desktop, KEY_INSERT, 0); break;
+            case 3u: desktop_handle_input(&g_desktop, KEY_DELETE, 0); break;
+            case 4u: desktop_handle_input(&g_desktop, KEY_END, 0); break;
+            case 5u: desktop_handle_input(&g_desktop, KEY_PGUP, 0); break;
+            case 6u: desktop_handle_input(&g_desktop, KEY_PGDN, 0); break;
+            case 90u: desktop_handle_input(&g_desktop, KEY_SUPER, 0); break;
+            case 91u:
+              fbcon_print("[desktop] CTRL+ALT+F1 fallback requested\n");
+              desktop_stop();
+              break;
+            case 92u: /* KEY_FORCE_QUIT (Ctrl+Alt+Esc, CSI 92~) */ {
+              struct gui_window *focused = compositor_focused_window();
+              uint32_t focused_pid = focused ? focused->gfx_owner_pid : 0u;
+              if (container_force_kill_unresponsive_or_focused(focused_pid) == 0) {
+                fbcon_print("[desktop] Ctrl+Alt+Esc Force-Quit terminated container\n");
+              } else {
+                task_manager_open_view(TASK_MANAGER_VIEW_CONTAINERS);
+              }
+              break;
+            }
+            case 93u: desktop_handle_input(&g_desktop, KEY_SEARCH, 0); break;
+            case 94u: desktop_handle_input(&g_desktop, KEY_WORKSPACES, 0); break;
+            case 95u: desktop_handle_input(&g_desktop, KEY_ALT_TAB, 0); break;
+            case 96u: desktop_handle_input(&g_desktop, KEY_CLOSE_WIN, 0); break;
+            default: break;
+          }
+        } else {
+          switch (ch) {
+            case 'A': desktop_handle_input(&g_desktop, KEY_UP, 0); break;
+            case 'B': desktop_handle_input(&g_desktop, KEY_DOWN, 0); break;
+            case 'C': desktop_handle_input(&g_desktop, KEY_RIGHT, 0); break;
+            case 'D': desktop_handle_input(&g_desktop, KEY_LEFT, 0); break;
+            case 'H': desktop_handle_input(&g_desktop, KEY_HOME, 0); break;
+            case 'F': desktop_handle_input(&g_desktop, KEY_END, 0); break;
+            default: break;
+          }
+        }
+        csi_param = 0u;
+        csi_has_digit = 0;
         continue;
       }
       if (escape_state == 1) {
         escape_state = 0;
+        csi_param = 0u;
+        csi_has_digit = 0;
         if (ch == '[') { escape_state = 2; continue; }
         /* Non-sequence char after ESC: dispatch as normal input */
         desktop_handle_input(&g_desktop, (uint32_t)(uint8_t)ch, ch);
         continue;
       }
-      if ((uint8_t)ch == KEY_SUPER) {
-        desktop_handle_input(&g_desktop, KEY_SUPER, 0);
-        continue;
-      }
-      if ((uint8_t)ch == KEY_FORCE_QUIT) {
-        struct gui_window *focused = compositor_focused_window();
-        uint32_t focused_pid = focused ? focused->gfx_owner_pid : 0u;
-        if (container_force_kill_unresponsive_or_focused(focused_pid) == 0) {
-          fbcon_print("[desktop] Ctrl+Alt+Esc Force-Quit terminated container\n");
-        } else {
-          task_manager_open_view(TASK_MANAGER_VIEW_CONTAINERS);
-        }
-        had_activity = 1;
-        continue;
-      }
-      if ((uint8_t)ch == KEY_TTY_FALLBACK) {
-        fbcon_print("[desktop] CTRL+ALT+F1 fallback requested\n");
-        desktop_stop();
-        break;
-      }
-      if (ch == 0x1B) { escape_state = 1; continue; }
+      if (ch == 0x1B) { escape_state = 1; csi_param = 0u; csi_has_digit = 0; continue; }
       desktop_handle_input(&g_desktop, (uint32_t)(uint8_t)ch, ch);
     }
     if (escape_state == 1) {
@@ -624,17 +668,22 @@ int desktop_runtime_start(struct shell_context *ctx) {
        * PS/2 scan codes and serial VT100 sequences may split the
        * ESC [ <letter> triplet across poll cycles. */
       int esc_resolved = 0;
+      char esc_next = 0;
       for (int retry = 0; retry < 64 && !esc_resolved; retry++) {
-        if (kernel_input_trygetc(&ch)) {
-          if (ch == '[') { escape_state = 2; esc_resolved = 1; }
-          else { escape_state = 0; esc_resolved = 1; }
+        if (kernel_input_trygetc(&esc_next)) {
+          if (esc_next == '[') { escape_state = 2; esc_resolved = 1; }
+          else { escape_state = 0; esc_resolved = 2; }
         }
         if (!esc_resolved) __asm__ volatile("pause");
       }
       if (!esc_resolved) {
-        /* Bare ESC with no follow-up: ignore it (user can close
-         * the desktop via the terminal 'exit' command). */
         escape_state = 0;
+        desktop_handle_input(&g_desktop, 0x1Bu, 0x1B);
+        had_activity = 1;
+      } else if (esc_resolved == 2) {
+        desktop_handle_input(&g_desktop, 0x1Bu, 0x1B);
+        desktop_handle_input(&g_desktop, (uint32_t)(uint8_t)esc_next, esc_next);
+        had_activity = 1;
       }
     }
     if (g_desktop_active) {
@@ -650,13 +699,19 @@ int desktop_runtime_start(struct shell_context *ctx) {
       uint64_t af_paint_t0 = x64_timebase_now_us();
       if (desktop_run_frame(&g_desktop)) had_activity = 1;
       antifreeze_smoke_frame(x64_timebase_now_us() - af_paint_t0);
+      had_activity = 1;
+#elif defined(CAPYOS_COMPOSITOR_V2_SMOKE)
+      extern void aguas_smoke_tick(struct desktop_session *ds);
+      if (desktop_run_frame(&g_desktop)) had_activity = 1;
+      aguas_smoke_tick(&g_desktop);
+      had_activity = 1;
 #else
       if (desktop_run_frame(&g_desktop)) had_activity = 1;
 #endif
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
       scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_PAINT);
 #endif
-#if defined(CAPYOS_MEDIA_PLAYER_SMOKE) && !defined(CAPYOS_ANTIFREEZE_SMOKE)
+#if defined(CAPYOS_MEDIA_PLAYER_SMOKE) && !defined(CAPYOS_ANTIFREEZE_SMOKE) && !defined(CAPYOS_COMPOSITOR_V2_SMOKE)
       media_player_smoke_note_frame();
 #endif
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
@@ -687,7 +742,9 @@ int desktop_runtime_start(struct shell_context *ctx) {
     }
     if (!g_desktop_active) break;
     task_yield();
-    if (!had_activity && !mouse_pending()) desktop_frame_delay();
+    if (!had_activity && !mouse_pending() && !compositor_needs_render()) {
+      desktop_frame_delay();
+    }
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
     scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_OTHER_TASKS);
 #endif
@@ -702,14 +759,22 @@ int desktop_runtime_start(struct shell_context *ctx) {
   if (g_desktop_task) {
     g_desktop_task->priority = saved_priority;
   }
-  fbcon_set_visual_muted(0);
+  int keep_gui_muted = (ctx && shell_context_should_logout(ctx) &&
+                        !g_reboot_requested && !g_shutdown_requested)
+                           ? 1
+                           : 0;
+  if (!keep_gui_muted) {
+    fbcon_set_visual_muted(0);
+  }
   fbcon_print("[desktop] session stopped\n");
   g_desktop_active = 0;
   g_desktop_stop_pending = 0;
   g_desktop_shell_ctx = NULL;
   session_set_active(previous_session);
 
-  fbcon_clear_view();
+  if (!keep_gui_muted) {
+    fbcon_clear_view();
+  }
 
   if (g_reboot_requested) {
     g_reboot_requested = 0;
@@ -746,6 +811,9 @@ int desktop_media_player_smoke_run(void) {
   if (desktop_runtime_start(&shell) != 0) return -1;
 #ifdef CAPYOS_ANTIFREEZE_SMOKE
   return antifreeze_smoke_result();
+#elif defined(CAPYOS_COMPOSITOR_V2_SMOKE)
+  extern int aguas_smoke_result(void);
+  return aguas_smoke_result();
 #else
   return media_player_smoke_result();
 #endif
