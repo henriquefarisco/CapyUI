@@ -439,7 +439,7 @@ static void paint_about_modal(struct gui_surface *s) {
   comp2_draw_text(s, NULL, r.x + 84, r.y + 24, CAPY_FONT_TITLE, "CapyOS",
                   t2->text_primary, 255u);
   comp2_draw_text(s, NULL, r.x + 84, r.y + 52, CAPY_FONT_BODY,
-                  "Vers\xc3\xa3" "o " CAPYOS_VERSION_FULL " \xc2\xb7 CapyDisplay 2.0",
+                  "Vers\xc3\xa3" "o " CAPYOS_VERSION_FULL " (alpha) \xc2\xb7 CapyDisplay alpha",
                   t2->text_secondary, 255u);
   comp2_draw_text(s, NULL, r.x + 22, r.y + 92, CAPY_FONT_BODY,
                   "Tema: \xc3\x81guas do Brasil (100% nativo)", t2->text_primary,
@@ -666,6 +666,61 @@ int aguas_shell_handle_key(struct desktop_session *ds, uint32_t keycode,
     if (inline_prompt_is_open()) return 1;
     if (context_menu_is_open()) context_menu_close();
     aguas_shell_open_overlay(AGUAS_OV_WORKSPACES);
+    return 1;
+  }
+  if (keycode == KEY_ALT_TAB) {
+    if (inline_prompt_is_open()) return 1;
+    if (context_menu_is_open()) context_menu_close();
+    {
+      uint32_t max_w = compositor_max_windows();
+      struct gui_window *focused = compositor_focused_window();
+      int found_cur = (focused == NULL);
+      struct gui_window *first = NULL;
+      struct gui_window *next = NULL;
+      for (uint32_t i = 0u; i < max_w; ++i) {
+        struct gui_window *w = compositor_window_at_index(i);
+        if (!w || !w->id || !w->decorated || !w->visible || w->minimized) {
+          continue;
+        }
+        if (!first) first = w;
+        if (found_cur) {
+          next = w;
+          break;
+        }
+        if (w == focused) found_cur = 1;
+      }
+      if (!next) next = first;
+      if (next) {
+        compositor_focus_window(next->id);
+        if (ds) taskbar_set_focused(&ds->taskbar, next->id);
+        compositor_invalidate_all();
+      }
+    }
+    return 1;
+  }
+  if (keycode == KEY_CLOSE_WIN) {
+    if (inline_prompt_is_open()) {
+      inline_prompt_close();
+      compositor_invalidate_all();
+      return 1;
+    }
+    if (context_menu_is_open()) {
+      context_menu_close();
+      compositor_invalidate_all();
+      return 1;
+    }
+    if (aguas_shell_is_overlay_active()) {
+      aguas_shell_close_overlays();
+      return 1;
+    }
+    {
+      struct gui_window *focused = compositor_focused_window();
+      if (focused && focused->decorated) {
+        if (ds) taskbar_remove_window(&ds->taskbar, focused->id);
+        compositor_destroy_window(focused->id);
+        compositor_invalidate_all();
+      }
+    }
     return 1;
   }
   if (keycode == 0x1Bu || ch == 0x1B) {

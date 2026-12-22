@@ -271,7 +271,7 @@ Se algum desses falhar, o checkpoint foi tocado externamente.
 
 ## 10. Referências cruzadas
 
-- **Plano-mestre:** `@/Users/t808981/.windsurf/plans/capyui-platform-master-roadmap-f5bdbf.md`
+- **Plano-mestre:** `docs/roadmap/README.md`
 - **Status atualizado:** `docs/roadmap/STATUS.md`
 - **Estado absoluto:** `docs/roadmap/tracking/ABSOLUTE.md`
 - **Histórico de releases:** `docs/roadmap/tracking/CHANGELOG.md`

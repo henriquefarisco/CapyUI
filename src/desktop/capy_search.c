@@ -5,6 +5,7 @@
 #include "apps/settings.h"
 #include "auth/session.h"
 #include "auth/user.h"
+#include "drivers/input/keyboard_compose.h"
 #include "drivers/input/keyboard_layout.h"
 #include "fs/vfs.h"
 #include "gui/desktop_runtime.h"
@@ -314,19 +315,29 @@ int aguas_capy_search_handle_key(uint32_t keycode, char ch) {
   }
   if (ch == '\b' || keycode == '\b' || keycode == KEY_DELETE) {
     if (g_aguas.search_len > 0u) {
-      g_aguas.search_len--;
+      while (g_aguas.search_len > 0u) {
+        uint8_t prev = (uint8_t)g_aguas.search_query[--g_aguas.search_len];
+        if ((prev & 0xC0u) != 0x80u) break;
+      }
       g_aguas.search_query[g_aguas.search_len] = '\0';
       search_rebuild_results();
       search_invalidate_self();
     }
     return 1;
   }
-  if (ch >= 0x20 && ch < 0x7F && g_aguas.search_len + 1u < sizeof(g_aguas.search_query)) {
-    g_aguas.search_query[g_aguas.search_len++] = ch;
-    g_aguas.search_query[g_aguas.search_len] = '\0';
-    search_rebuild_results();
-    search_invalidate_self();
-    return 1;
+  {
+    char u8[4];
+    unsigned n = keyboard_compose_cp850_to_utf8((uint8_t)ch, u8);
+    if (n > 0u && keycode < 0x100u &&
+        g_aguas.search_len + n < sizeof(g_aguas.search_query)) {
+      for (unsigned k = 0u; k < n; ++k) {
+        g_aguas.search_query[g_aguas.search_len++] = u8[k];
+      }
+      g_aguas.search_query[g_aguas.search_len] = '\0';
+      search_rebuild_results();
+      search_invalidate_self();
+      return 1;
+    }
   }
   return 1;
 }

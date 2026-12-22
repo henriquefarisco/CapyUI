@@ -546,6 +546,8 @@ int desktop_runtime_start(struct shell_context *ctx) {
    * from a VT100 arrow-key escape sequence (ESC [ A/B/C/D).
    * escape_state: 0 = idle, 1 = saw ESC, 2 = saw ESC+[ */
   int escape_state = 0;
+  uint32_t csi_param = 0u;
+  int csi_has_digit = 0;
   uint64_t last_frame_us = 0;
 
   while (g_desktop_active) {
@@ -599,52 +601,66 @@ int desktop_runtime_start(struct shell_context *ctx) {
     for (unsigned keys = 0; keys < 32 && kernel_input_trygetc(&ch); ++keys) {
       had_activity = 1;
       if (escape_state == 2) {
-        escape_state = 0;
-        switch (ch) {
-          case 'A': desktop_handle_input(&g_desktop, KEY_UP, 0); break;
-          case 'B': desktop_handle_input(&g_desktop, KEY_DOWN, 0); break;
-          case 'C': desktop_handle_input(&g_desktop, KEY_RIGHT, 0); break;
-          case 'D': desktop_handle_input(&g_desktop, KEY_LEFT, 0); break;
-          default: break;
+        if (ch >= '0' && ch <= '9') {
+          csi_param = csi_param * 10u + (uint32_t)(ch - '0');
+          csi_has_digit = 1;
+          continue;
         }
+        escape_state = 0;
+        if (ch == '~' && csi_has_digit) {
+          switch (csi_param) {
+            case 1u: desktop_handle_input(&g_desktop, KEY_HOME, 0); break;
+            case 2u: desktop_handle_input(&g_desktop, KEY_INSERT, 0); break;
+            case 3u: desktop_handle_input(&g_desktop, KEY_DELETE, 0); break;
+            case 4u: desktop_handle_input(&g_desktop, KEY_END, 0); break;
+            case 5u: desktop_handle_input(&g_desktop, KEY_PGUP, 0); break;
+            case 6u: desktop_handle_input(&g_desktop, KEY_PGDN, 0); break;
+            case 90u: desktop_handle_input(&g_desktop, KEY_SUPER, 0); break;
+            case 91u:
+              fbcon_print("[desktop] CTRL+ALT+F1 fallback requested\n");
+              desktop_stop();
+              break;
+            case 92u: /* KEY_FORCE_QUIT (Ctrl+Alt+Esc, CSI 92~) */ {
+              struct gui_window *focused = compositor_focused_window();
+              uint32_t focused_pid = focused ? focused->gfx_owner_pid : 0u;
+              if (container_force_kill_unresponsive_or_focused(focused_pid) == 0) {
+                fbcon_print("[desktop] Ctrl+Alt+Esc Force-Quit terminated container\n");
+              } else {
+                task_manager_open_view(TASK_MANAGER_VIEW_CONTAINERS);
+              }
+              break;
+            }
+            case 93u: desktop_handle_input(&g_desktop, KEY_SEARCH, 0); break;
+            case 94u: desktop_handle_input(&g_desktop, KEY_WORKSPACES, 0); break;
+            case 95u: desktop_handle_input(&g_desktop, KEY_ALT_TAB, 0); break;
+            case 96u: desktop_handle_input(&g_desktop, KEY_CLOSE_WIN, 0); break;
+            default: break;
+          }
+        } else {
+          switch (ch) {
+            case 'A': desktop_handle_input(&g_desktop, KEY_UP, 0); break;
+            case 'B': desktop_handle_input(&g_desktop, KEY_DOWN, 0); break;
+            case 'C': desktop_handle_input(&g_desktop, KEY_RIGHT, 0); break;
+            case 'D': desktop_handle_input(&g_desktop, KEY_LEFT, 0); break;
+            case 'H': desktop_handle_input(&g_desktop, KEY_HOME, 0); break;
+            case 'F': desktop_handle_input(&g_desktop, KEY_END, 0); break;
+            default: break;
+          }
+        }
+        csi_param = 0u;
+        csi_has_digit = 0;
         continue;
       }
       if (escape_state == 1) {
         escape_state = 0;
+        csi_param = 0u;
+        csi_has_digit = 0;
         if (ch == '[') { escape_state = 2; continue; }
         /* Non-sequence char after ESC: dispatch as normal input */
         desktop_handle_input(&g_desktop, (uint32_t)(uint8_t)ch, ch);
         continue;
       }
-      if ((uint8_t)ch == KEY_SUPER) {
-        desktop_handle_input(&g_desktop, KEY_SUPER, 0);
-        continue;
-      }
-      if ((uint8_t)ch == KEY_SEARCH) {
-        desktop_handle_input(&g_desktop, KEY_SEARCH, 0);
-        continue;
-      }
-      if ((uint8_t)ch == KEY_WORKSPACES) {
-        desktop_handle_input(&g_desktop, KEY_WORKSPACES, 0);
-        continue;
-      }
-      if ((uint8_t)ch == KEY_FORCE_QUIT) {
-        struct gui_window *focused = compositor_focused_window();
-        uint32_t focused_pid = focused ? focused->gfx_owner_pid : 0u;
-        if (container_force_kill_unresponsive_or_focused(focused_pid) == 0) {
-          fbcon_print("[desktop] Ctrl+Alt+Esc Force-Quit terminated container\n");
-        } else {
-          task_manager_open_view(TASK_MANAGER_VIEW_CONTAINERS);
-        }
-        had_activity = 1;
-        continue;
-      }
-      if ((uint8_t)ch == KEY_TTY_FALLBACK) {
-        fbcon_print("[desktop] CTRL+ALT+F1 fallback requested\n");
-        desktop_stop();
-        break;
-      }
-      if (ch == 0x1B) { escape_state = 1; continue; }
+      if (ch == 0x1B) { escape_state = 1; csi_param = 0u; csi_has_digit = 0; continue; }
       desktop_handle_input(&g_desktop, (uint32_t)(uint8_t)ch, ch);
     }
     if (escape_state == 1) {

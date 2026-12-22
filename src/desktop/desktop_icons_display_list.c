@@ -1,6 +1,7 @@
 #include "gui/desktop_icons.h"
 #include "gui/font.h"
 #include "gui/compositor.h"
+#include "gui/compositor_assets_ids.h"
 #include "gui/compositor_v2.h"
 #include "internal/desktop_icons_internal.h"
 
@@ -357,6 +358,221 @@ static int desktop_icons_dl_emit_icon(struct capy_display_list *dl,
   return 0;
 }
 
+static int di_has_ext_ci(const char *name, const char *ext) {
+  uint32_t nl = di_dl_strlen(name);
+  uint32_t el = di_dl_strlen(ext);
+  if (nl <= el) return 0;
+  for (uint32_t i = 0u; i < el; ++i) {
+    char a = name[nl - el + i];
+    char b = ext[i];
+    if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+    if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+    if (a != b) return 0;
+  }
+  return 1;
+}
+
+static uint16_t di_aguas_file_icon_id(const char *name, uint32_t *out_tint) {
+  if (di_has_ext_ci(name, ".ogg") || di_has_ext_ci(name, ".wav") ||
+      di_has_ext_ci(name, ".mp3") || di_has_ext_ci(name, ".flac")) {
+    if (out_tint) *out_tint = 0x00D84C72u;
+    return CAPY_ICON_MUSIC;
+  }
+  if (di_has_ext_ci(name, ".png") || di_has_ext_ci(name, ".jpg") ||
+      di_has_ext_ci(name, ".jpeg") || di_has_ext_ci(name, ".bmp") ||
+      di_has_ext_ci(name, ".webp")) {
+    if (out_tint) *out_tint = 0x003B82C4u;
+    return CAPY_ICON_IMAGE;
+  }
+  if (di_has_ext_ci(name, ".mp4") || di_has_ext_ci(name, ".webm") ||
+      di_has_ext_ci(name, ".mkv")) {
+    if (out_tint) *out_tint = 0x007C55D0u;
+    return CAPY_ICON_VIDEO;
+  }
+  if (out_tint) *out_tint = 0x000A7F6Eu;
+  return CAPY_ICON_FILE_TEXT;
+}
+
+static void di_aguas_split_utf8(const char *name, uint32_t max_w,
+                                char *line1, size_t cap1,
+                                char *line2, size_t cap2) {
+  uint32_t len = di_dl_strlen(name);
+  line1[0] = '\0';
+  line2[0] = '\0';
+  if (len == 0u) return;
+  if (comp2_measure_text(CAPY_FONT_CAPTION, name) <= max_w) {
+    uint32_t k = 0u;
+    while (k + 1u < cap1 && name[k]) { line1[k] = name[k]; k++; }
+    line1[k] = '\0';
+    return;
+  }
+  uint32_t pos = 0u;
+  uint32_t last_good = 0u;
+  uint32_t last_space = 0u;
+  while (pos < len && pos + 1u < cap1) {
+    uint32_t adv = 1u;
+    uint8_t c = (uint8_t)name[pos];
+    if ((c & 0xE0u) == 0xC0u && pos + 1u < len) adv = 2u;
+    else if ((c & 0xF0u) == 0xE0u && pos + 2u < len) adv = 3u;
+    if (pos + adv >= cap1) break;
+    for (uint32_t j = 0u; j < adv; ++j) line1[pos + j] = name[pos + j];
+    line1[pos + adv] = '\0';
+    if (comp2_measure_text(CAPY_FONT_CAPTION, line1) > max_w) {
+      line1[last_good] = '\0';
+      break;
+    }
+    if (name[pos] == ' ' || name[pos] == '_' || name[pos] == '-') {
+      last_space = pos + adv;
+    }
+    pos += adv;
+    last_good = pos;
+  }
+  uint32_t split = (last_space > 3u && last_space < len) ? last_space : last_good;
+  if (split == 0u) split = 1u;
+  if (split >= cap1) split = (uint32_t)(cap1 - 1u);
+  for (uint32_t k = 0u; k < split; ++k) line1[k] = name[k];
+  line1[split] = '\0';
+  while (split < len && name[split] == ' ') split++;
+  if (split < len) {
+    uint32_t r = 0u;
+    while (split + r < len && r + 1u < cap2) {
+      line2[r] = name[split + r];
+      r++;
+    }
+    line2[r] = '\0';
+    if (comp2_measure_text(CAPY_FONT_CAPTION, line2) > max_w && r >= 4u) {
+      while (r > 3u && comp2_measure_text(CAPY_FONT_CAPTION, line2) > max_w) {
+        r--;
+        while (r > 0u && ((uint8_t)line2[r] & 0xC0u) == 0x80u) r--;
+        if (r + 3u < cap2) {
+          line2[r] = '.';
+          line2[r + 1u] = '.';
+          line2[r + 2u] = '.';
+          line2[r + 3u] = '\0';
+        }
+      }
+    }
+  }
+}
+
+static void di_paint_aguas_folder(struct gui_surface *s,
+                                  const struct gui_rect *clip,
+                                  int32_t x, int32_t y,
+                                  const struct gui_theme_v2 *t2) {
+  uint32_t accent = t2->accent ? t2->accent : 0x000A7F6Eu;
+  uint32_t top_c = di_dl_mix_color(accent, 0x00FFFFFFu, 72u);
+  uint32_t bot_c = di_dl_mix_color(accent, 0x00083344u, 38u);
+  uint32_t tab_c = di_dl_mix_color(accent, 0x000E4D5Au, 64u);
+  struct gui_rect sh = {x + 2, y + 8, 40u, 28u};
+  struct gui_rect back = {x + 2, y + 6, 40u, 28u};
+  struct gui_rect tab = {x + 2, y + 2, 18u, 10u};
+  struct gui_rect sheet = {x + 6, y + 9, 32u, 10u};
+  struct gui_rect front = {x + 1, y + 11, 42u, 25u};
+  struct gui_rect sheen = {x + 3, y + 13, 38u, 2u};
+  comp2_draw_shadow(s, clip, &sh, 7u, 2, 6u, 0x0005141Eu, 96u);
+  comp2_fill_rounded_rect(s, clip, &tab, 4u, tab_c, 255u);
+  comp2_fill_rounded_rect(s, clip, &back, 6u, tab_c, 255u);
+  comp2_fill_rounded_rect(s, clip, &sheet, 3u, 0x00F4FAF8u, 230u);
+  comp2_fill_rounded_rect_vgrad(s, clip, &front, 7u, top_c, bot_c, 255u);
+  comp2_fill_rounded_rect(s, clip, &sheen, 1u, 0x00FFFFFFu, 96u);
+  comp2_stroke_rounded_rect(s, clip, &front, 7u, 1u, 0x00FFFFFFu, 120u);
+}
+
+static void di_paint_aguas_file(struct gui_surface *s,
+                                const struct gui_rect *clip,
+                                int32_t x, int32_t y,
+                                const char *name) {
+  uint32_t tint = 0x000A7F6Eu;
+  uint16_t icon_id = di_aguas_file_icon_id(name, &tint);
+  struct gui_rect sh = {x + 7, y + 3, 30u, 36u};
+  struct gui_rect body = {x + 6, y + 1, 32u, 37u};
+  struct gui_rect fold = {x + 27, y + 1, 11u, 11u};
+  struct gui_rect bar = {x + 11, y + 29, 22u, 3u};
+  comp2_draw_shadow(s, clip, &sh, 6u, 2, 6u, 0x0005141Eu, 96u);
+  comp2_fill_rounded_rect_vgrad(s, clip, &body, 6u, 0x00FFFFFFu, 0x00E7F1EFu, 255u);
+  comp2_fill_rounded_rect(s, clip, &fold, 4u, di_dl_mix_color(tint, 0x00FFFFFFu, 180u), 255u);
+  comp2_stroke_rounded_rect(s, clip, &body, 6u, 1u, 0x00B8D0CCu, 215u);
+  comp2_draw_icon(s, clip, x + 13, y + 10, 18u, icon_id, tint, 255u);
+  comp2_fill_rounded_rect(s, clip, &bar, 1u, tint, 180u);
+}
+
+static void desktop_icons_paint_aguas(struct gui_surface *s,
+                                      const struct gui_rect *clip) {
+  const struct gui_theme_v2 *t2 = comp2_theme();
+  uint32_t usable_h = di_dl_usable_height();
+  uint32_t usable_w = di_dl_usable_width();
+  uint32_t line_h = comp2_text_line_height(CAPY_FONT_CAPTION);
+  if (line_h < 12u) line_h = 13u;
+  if (usable_h == 0u) return;
+
+  for (uint32_t i = 0u; i < g_di.count; ++i) {
+    int32_t x = 0, y = 0;
+    char line1[48], line2[48];
+    int sel = ((int)i == g_di.selected);
+    int drop = ((int)i == g_di.drag_over);
+    int is_dir = (g_di.entries[i].mode & VFS_MODE_DIR) != 0;
+    uint32_t text_max_w = DESKTOP_ICON_CELL_W - 6u;
+
+    di_icon_position(i, &x, &y);
+    if (x + (int32_t)DESKTOP_ICON_CELL_W > (int32_t)usable_w) break;
+    if (y + (int32_t)DESKTOP_ICON_CELL_H > (int32_t)usable_h) break;
+    if (clip && !di_dl_rect_intersects(x - 6, y - 6,
+                                       DESKTOP_ICON_CELL_W + 12u,
+                                       DESKTOP_ICON_CELL_H + 12u,
+                                       clip)) {
+      continue;
+    }
+
+    if (sel || drop) {
+      struct gui_rect card = {x - 2, y - 2,
+                              DESKTOP_ICON_CELL_W + 2u,
+                              DESKTOP_ICON_CELL_H - 2u};
+      uint32_t bg = drop ? t2->accent : (t2->dark_mode ? 0x001D4648u : 0x00DDF5EEu);
+      uint32_t rim = drop ? 0x00FFFFFFu : t2->accent;
+      comp2_fill_rounded_rect(s, clip, &card, 12u, bg, drop ? 150u : 138u);
+      comp2_stroke_rounded_rect(s, clip, &card, 12u, 1u, rim, 210u);
+    }
+
+    {
+      int32_t ix = x + (int32_t)((DESKTOP_ICON_CELL_W - 44u) / 2u);
+      int32_t iy = y + 3;
+      if (is_dir) {
+        di_paint_aguas_folder(s, clip, ix, iy, t2);
+      } else {
+        di_paint_aguas_file(s, clip, ix, iy, g_di.entries[i].name);
+      }
+    }
+
+    di_aguas_split_utf8(g_di.entries[i].name, text_max_w - 6u,
+                        line1, sizeof(line1), line2, sizeof(line2));
+    {
+      int32_t w1 = (int32_t)comp2_measure_text(CAPY_FONT_CAPTION, line1);
+      int32_t w2 = line2[0] ? (int32_t)comp2_measure_text(CAPY_FONT_CAPTION, line2) : 0;
+      int32_t max_lw = w1 > w2 ? w1 : w2;
+      int32_t name_y = y + 45;
+      uint32_t pill_w = (uint32_t)(max_lw + 10);
+      uint32_t pill_h = line2[0] ? (line_h * 2u + 3u) : (line_h + 4u);
+      struct gui_rect pill;
+      if (pill_w > DESKTOP_ICON_CELL_W) pill_w = DESKTOP_ICON_CELL_W;
+      pill = (struct gui_rect){
+          x + (int32_t)(DESKTOP_ICON_CELL_W - pill_w) / 2,
+          name_y - 2, pill_w, pill_h};
+      comp2_fill_rounded_rect(s, clip, &pill, 6u,
+                              sel ? t2->accent : 0x00071A24u,
+                              sel ? 238u : 122u);
+      comp2_draw_text(s, clip,
+                      x + (int32_t)(DESKTOP_ICON_CELL_W - (uint32_t)w1) / 2,
+                      name_y, CAPY_FONT_CAPTION, line1, 0x00FFFFFFu, 255u);
+      if (line2[0]) {
+        comp2_draw_text(s, clip,
+                        x + (int32_t)(DESKTOP_ICON_CELL_W - (uint32_t)w2) / 2,
+                        name_y + (int32_t)line_h, CAPY_FONT_CAPTION,
+                        line2, 0x00FFFFFFu, 255u);
+      }
+    }
+  }
+}
+
 int desktop_icons_render_display_list(struct gui_surface *s) {
   struct capy_display_list dl;
   struct gui_rect damage_clip;
@@ -368,9 +584,13 @@ int desktop_icons_render_display_list(struct gui_surface *s) {
   if (!s || !theme) return -1;
   g_di.screen_w = s->width;
   g_di.screen_h = s->height;
+  if (compositor_current_render_clip(&damage_clip)) clip = &damage_clip;
+  if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    desktop_icons_paint_aguas(s, clip);
+    return 0;
+  }
   usable_h = di_dl_usable_height();
   usable_w = di_dl_usable_width();
-  if (compositor_current_render_clip(&damage_clip)) clip = &damage_clip;
   desktop_icons_dl_prepare(&dl);
   if (comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) {
     if (desktop_icons_dl_emit_wallpaper(&dl, s, theme) != 0) return -1;

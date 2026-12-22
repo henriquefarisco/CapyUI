@@ -52,7 +52,7 @@ Registro cronológico de decisões com justificativa e contexto. Cada entrada é
 
 **Data:** 2026-05-19
 **Status:** accepted
-**Contexto:** Roadmap inicial em `~/.windsurf/plans/capyui-desktop-stack-roadmap-f5bdbf.md` cobria v0.0.1→v1.0.0 mas faltava granularidade pós-1.0, segregação por horizonte e tracking absoluto consultável dentro do repo.
+**Contexto:** Roadmap inicial do stack desktop cobria v0.0.1→v1.0.0 mas faltava granularidade pós-1.0, segregação por horizonte e tracking absoluto consultável dentro do repo.
 **Decisão:** Reestruturar em `docs/roadmap/` com `short-term/`, `medium-term/`, `long-term/`, `contracts/`, `dependencies/`, `tracking/`. Cada fatia ganha arquivo dedicado com template fixo. ABSOLUTE.md atualizado a cada release tag.
 **Consequências:** Mais arquivos para manter; visibilidade maior do estado do projeto; novos colaboradores conseguem navegar sem leitura de plano gigante; histórico de decisões e métricas versionado junto ao código.
 

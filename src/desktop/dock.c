@@ -9,9 +9,9 @@
 
 #define DOCK_PLAQUE_BASE 48
 #define DOCK_PLAQUE_MAX  66
-#define DOCK_GAP 8
-#define DOCK_DIVIDER_GAP 12
-#define DOCK_PAD_X 16
+#define DOCK_GAP 12
+#define DOCK_DIVIDER_GAP 16
+#define DOCK_PAD_X 18
 #define DOCK_RADIUS 26u
 #define DOCK_MAX_ITEMS 12
 #define DOCK_CTX_W 220u
@@ -171,7 +171,7 @@ static void dock_compute_layout(uint8_t out_plaques[DOCK_MAX_ITEMS],
     if (mag_on) {
       int32_t dx = g_aguas.dock_hover_x - base_cx[i];
       if (dx < 0) dx = -dx;
-      const int32_t radius = 116;
+      const int32_t radius = 140;
       if (dx < radius) {
         int32_t u = 1024 - (dx * dx * 1024) / (radius * radius);
         int32_t gain = (u * u) >> 10;
@@ -228,6 +228,36 @@ int aguas_dock_slot_center_x(uint8_t plaque_id) {
   return dock.x + (int32_t)dock.width / 2;
 }
 
+static int dock_hover_slot_at(int32_t x, int32_t y, uint8_t *out_plaque,
+                              struct gui_rect *out_slot) {
+  uint8_t plaques[DOCK_MAX_ITEMS];
+  struct gui_rect dock;
+  struct gui_rect slots[DOCK_MAX_ITEMS];
+  int count = 0;
+  int best = -1;
+  int32_t best_dist = 0x7FFFFFFF;
+  dock_compute_layout(plaques, &count, NULL, NULL, &dock, slots);
+  if (count <= 0 ||
+      x < dock.x - 10 || x >= dock.x + (int32_t)dock.width + 10 ||
+      y < dock.y - 24 || y >= dock.y + (int32_t)dock.height + 4) {
+    return -1;
+  }
+  for (int i = 0; i < count; ++i) {
+    int32_t cx = slots[i].x + (int32_t)slots[i].width / 2;
+    int32_t d = x - cx;
+    if (d < 0) d = -d;
+    if (d < best_dist) {
+      best_dist = d;
+      best = i;
+    }
+  }
+  if (best >= 0) {
+    if (out_plaque) *out_plaque = plaques[best];
+    if (out_slot) *out_slot = slots[best];
+  }
+  return best;
+}
+
 static int dock_slot_at(int32_t x, int32_t y, uint8_t *out_plaque,
                         struct gui_rect *out_slot) {
   uint8_t plaques[DOCK_MAX_ITEMS];
@@ -235,13 +265,14 @@ static int dock_slot_at(int32_t x, int32_t y, uint8_t *out_plaque,
   struct gui_rect slots[DOCK_MAX_ITEMS];
   int count = 0;
   dock_compute_layout(plaques, &count, NULL, NULL, &dock, slots);
-  if (x < dock.x - 4 || x >= dock.x + (int32_t)dock.width + 4 ||
-      y < dock.y - 24 || y >= dock.y + (int32_t)dock.height) {
+  if (x < dock.x - 6 || x >= dock.x + (int32_t)dock.width + 6 ||
+      y < dock.y - 24 || y >= dock.y + (int32_t)dock.height + 4) {
     return -1;
   }
   for (int i = 0; i < count; ++i) {
-    struct gui_rect hit = {slots[i].x - 3, slots[i].y - 6,
-                           slots[i].width + 6u, slots[i].height + 16u};
+    struct gui_rect hit = {slots[i].x - DOCK_GAP / 2, slots[i].y - 8,
+                           slots[i].width + (uint32_t)DOCK_GAP,
+                           slots[i].height + 20u};
     if (aguas_pt_in_rect(x, y, &hit)) {
       if (out_plaque) *out_plaque = plaques[i];
       if (out_slot) *out_slot = slots[i];
@@ -505,7 +536,7 @@ int aguas_dock_handle_right_click(int32_t x, int32_t y) {
 int aguas_dock_handle_mouse_move(int32_t x, int32_t y) {
   const struct gui_theme_v2 *t2 = comp2_theme();
   uint8_t pid = 0u;
-  int slot = dock_slot_at(x, y, &pid, NULL);
+  int slot = dock_hover_slot_at(x, y, &pid, NULL);
   int idx = slot >= 0 ? (int)pid : -1;
   int prev_idx = g_aguas.dock_hover_idx;
   int prev_slot = g_aguas.dock_hover_slot;

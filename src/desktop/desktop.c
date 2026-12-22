@@ -106,7 +106,7 @@ static void desktop_terminal_key(struct gui_window *win, uint32_t keycode,
    * outputs (help-any, logs) stay fully readable: PgUp/PgDn by a page,
    * Up/Down by a line. Typing any printable snaps back to the live
    * screen (terminal_handle_key resets scroll_offset). */
-  if (keycode >= 0x80) {
+  if (keycode >= 0x100u) {
     uint32_t page = term->rows > 1u ? term->rows - 1u : 1u;
     switch (keycode) {
       case KEY_PGUP: terminal_scroll_up(term, page); break;
@@ -746,6 +746,7 @@ void desktop_handle_input(struct desktop_session *ds, uint32_t keycode,
     compositor_invalidate_all();
     return;
   }
+  if (context_menu_is_open() && context_menu_handle_key(keycode, ch)) return;
   if (desktop_handle_overlay_escape(ds, keycode, ch)) return;
   if (ds->taskbar.menu_open &&
       taskbar_handle_menu_key(&ds->taskbar, keycode, ch)) {

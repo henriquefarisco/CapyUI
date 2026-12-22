@@ -257,9 +257,9 @@ static void paint_legacy_tab_cards(struct settings_app *app,
     comp2_fill_rounded_rect(s, NULL, &card, 14u, card_bg, 242u);
     comp2_stroke_rounded_rect(s, NULL, &card, 14u, 1u, rim_col, 200u);
     comp2_draw_text(s, NULL, cx + 16, cy + 16, CAPY_FONT_HEADING,
-                    "CapyOS " CAPYOS_VERSION_FULL, t2->text_primary, 255u);
+                    "CapyOS " CAPYOS_VERSION_FULL " (alpha)", t2->text_primary, 255u);
     comp2_draw_text(s, NULL, cx + 16, cy + 46, CAPY_FONT_BODY,
-                    "Motor Gr\xc3\xa1" "fico: CapyDisplay 2.0", t2->text_secondary, 255u);
+                    "Motor Gr\xc3\xa1" "fico: CapyDisplay (0.2.0-alpha)", t2->text_secondary, 255u);
     comp2_draw_text(s, NULL, cx + 16, cy + 72, CAPY_FONT_CAPTION,
                     "N\xc3\xba" "cleo aut\xc3\xb4" "nomo \xc2\xb7 Sem depend\xc3\xaa" "ncias externas",
                     t2->text_secondary, 255u);

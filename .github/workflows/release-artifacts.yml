@@ -138,8 +138,8 @@ jobs:
 
             Consumers should fetch the index via the semver release tag:
               https://github.com/${{ github.repository }}/releases/download/${{ steps.target.outputs.release_tag }}/modules-index.txt
-          prerelease: false
-          make_latest: true
+          prerelease: ${{ contains(steps.target.outputs.release_tag, '-') }}
+          make_latest: ${{ !contains(steps.target.outputs.release_tag, '-') }}
           files: |
             build/capypkg/*.bin
             build/capypkg/*.manifest

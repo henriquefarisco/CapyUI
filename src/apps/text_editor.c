@@ -1,9 +1,11 @@
 #include "apps/text_editor.h"
 #include "apps/file_manager.h"
+#include "internal/text_editor_save_dialog.h"
 #include "gui/compositor.h"
 #include "gui/compositor_assets_ids.h"
 #include "gui/compositor_v2.h"
 #include "gui/font.h"
+#include "drivers/input/keyboard_compose.h"
 #include "drivers/input/keyboard_layout.h"
 #include "fs/vfs.h"
 #include "lang/app_language.h"
@@ -214,15 +216,26 @@ static void ed_clear_doc(struct text_editor_app *app) {
 }
 
 static int ed_menu_items(int m, const struct ed_drop_entry **out) {
-  static const struct ed_drop_entry mf[] = {{"Nova aba","Ctrl+N",101},{"Abrir...","Ctrl+O",102},{"Salvar","Ctrl+S",103},{"Fechar aba","Ctrl+W",104}};
+  static const struct ed_drop_entry mf[] = {{"Nova aba","Ctrl+N",101},{"Abrir...","Ctrl+O",102},{"Salvar","Ctrl+S",103},{"Salvar como...","",105},{"Fechar aba","Ctrl+W",104}};
   static const struct ed_drop_entry me[] = {{"Selecionar tudo","Ctrl+A",201},{"Duplicar linha","",202},{"Apagar linha","Ctrl+D",203},{"Limpar texto","",204}};
   static const struct ed_drop_entry mv[] = {{"Alternar linhas","",301},{"Ir para o topo","Home",302},{"Ir para o fim","End",303}};
   static const struct ed_drop_entry mw[] = {{"Pr\xc3\xb3" "xima aba","",401},{"Aba anterior","",402},{"Minimizar","",403}};
   static const struct ed_drop_entry mh[] = {{"Atalhos de teclado","",501},{"Sobre o Editor","",502}};
   static const struct ed_drop_entry *const tbl[ED_MENU_COUNT] = {mf, me, mv, mw, mh};
-  static const int cnt[ED_MENU_COUNT] = {4, 4, 3, 3, 2};
+  static const int cnt[ED_MENU_COUNT] = {5, 4, 3, 3, 2};
   if (m < 0 || m >= ED_MENU_COUNT) { *out = NULL; return 0; }
   *out = tbl[m]; return cnt[m];
+}
+
+static void ed_on_saved(struct text_editor_app *app, const char *saved_path) {
+  if (!app || !saved_path) return;
+  kstrcpy(app->path, EDITOR_PATH_MAX, saved_path);
+  app->modified = 0;
+  if (app == &g_editor && g_active_tab >= 0 && g_active_tab < g_tab_count) {
+    kstrcpy(g_tabs[g_active_tab].path, EDITOR_PATH_MAX, saved_path);
+    g_tabs[g_active_tab].modified = 0;
+  }
+  ed_notice("Salvo");
 }
 
 static void ed_run_action(struct text_editor_app *app, uint16_t act) {
@@ -232,6 +245,7 @@ static void ed_run_action(struct text_editor_app *app, uint16_t act) {
   else if (act == 102) file_manager_open();
   else if (act == 103) text_editor_save(app);
   else if (act == 104) ed_tab_close(app, g_active_tab);
+  else if (act == 105) ed_save_dialog_open(app, ed_on_saved);
   else if (act == 201) { g_select_all = 1; ed_notice("Tudo selecionado"); }
   else if (act == 202 && app->line_count < EDITOR_MAX_LINES) {
     for (int i = app->line_count; i > app->cursor_line + 1; --i)
@@ -330,6 +344,7 @@ static int ed_hit_aguas(uint32_t sw, int32_t lx, int32_t ly, int *out_idx) {
 }
 
 static void text_editor_cleanup(void) {
+  ed_save_dialog_close();
   g_editor.window = NULL;
   g_editor_open = g_select_all = g_tab_count = g_active_tab = 0;
   g_open_menu = -1; g_untitled_seq = 1;
@@ -354,61 +369,55 @@ static void text_editor_window_resize(struct gui_window *win, uint32_t w, uint32
 static void text_editor_window_key(struct gui_window *win, uint32_t keycode, uint8_t mods) {
   if (!win || !win->user_data) return;
   struct text_editor_app *app = (struct text_editor_app *)win->user_data;
-  if (keycode == 27u) { g_open_menu = -1; g_select_all = 0; return; }
-  if (mods & 0x01) {
-    if (keycode == 's' || keycode == 'S' || keycode == 0x13) { text_editor_save(app); return; }
-    if (keycode == 'n' || keycode == 'N' || keycode == 0x0E) { ed_tab_new(app, NULL); return; }
-    if (keycode == 'o' || keycode == 'O' || keycode == 0x0F) { file_manager_open(); return; }
-    if (keycode == 'w' || keycode == 'W' || keycode == 0x17) { ed_tab_close(app, g_active_tab); return; }
-    if (keycode == 'a' || keycode == 'A' || keycode == 0x01) { g_select_all = 1; ed_notice("Tudo selecionado"); return; }
-    if (keycode == 'd' || keycode == 'D' || keycode == 0x04) { ed_run_action(app, 203); return; }
+  if (ed_save_dialog_is_open()) {
+    (void)ed_save_dialog_handle_key(app, keycode, (keycode < 0x100u) ? (char)keycode : 0);
+    compositor_invalidate(win->id); return;
   }
+  if (keycode == 27u) { g_open_menu = -1; g_select_all = 0; return; }
+  if (keycode == 0x13u || ((mods & 1) && (keycode == 's' || keycode == 'S'))) { text_editor_save(app); return; }
+  if (keycode == 0x0Eu || ((mods & 1) && (keycode == 'n' || keycode == 'N'))) { ed_tab_new(app, NULL); return; }
+  if (keycode == 0x0Fu || ((mods & 1) && (keycode == 'o' || keycode == 'O'))) { file_manager_open(); return; }
+  if (keycode == 0x17u || ((mods & 1) && (keycode == 'w' || keycode == 'W'))) { ed_tab_close(app, g_active_tab); return; }
+  if (keycode == 0x01u || ((mods & 1) && (keycode == 'a' || keycode == 'A'))) { g_select_all = 1; ed_notice("Tudo selecionado"); return; }
+  if (keycode == 0x04u || ((mods & 1) && (keycode == 'd' || keycode == 'D'))) { ed_run_action(app, 203); return; }
   g_open_menu = -1;
-  char ch = (keycode < 0x80) ? (char)keycode : 0;
-  if (g_select_all && (ch == '\b' || keycode == KEY_DELETE || (ch >= 32 && ch < 127) || ch == '\n' || ch == '\r')) {
+  char ch = (keycode < 0x100u) ? (char)keycode : 0;
+  if (g_select_all && (ch == '\b' || keycode == KEY_DELETE || ((uint8_t)ch >= 32u && (uint8_t)ch != 127u) || ch == '\n' || ch == '\r')) {
     ed_clear_doc(app);
     if (ch == '\b' || keycode == KEY_DELETE) return;
-  } else if (g_select_all) {
-    g_select_all = 0;
-  }
-  ed_notice(NULL);
-  text_editor_handle_key(app, keycode, ch);
-  ed_ensure_visible(app);
+  } else if (g_select_all) { g_select_all = 0; }
+  ed_notice(NULL); text_editor_handle_key(app, keycode, ch); ed_ensure_visible(app);
 }
 
 static void text_editor_window_scroll(struct gui_window *win, int32_t delta) {
   if (!win || !win->user_data) return;
   struct text_editor_app *app = (struct text_editor_app *)win->user_data;
-  if (delta > 0 && app->scroll_offset > 0)
-    app->scroll_offset -= (delta > app->scroll_offset) ? app->scroll_offset : delta;
-  else if (delta < 0 && app->scroll_offset < app->line_count - 1)
-    app->scroll_offset += (-delta);
-  if (app->scroll_offset >= app->line_count && app->line_count > 0)
-    app->scroll_offset = app->line_count - 1;
+  if (delta > 0 && app->scroll_offset > 0) app->scroll_offset -= (delta > app->scroll_offset) ? app->scroll_offset : delta;
+  else if (delta < 0 && app->scroll_offset < app->line_count - 1) app->scroll_offset += (-delta);
+  if (app->scroll_offset >= app->line_count && app->line_count > 0) app->scroll_offset = app->line_count - 1;
 }
 
 static enum comp_cursor_kind text_editor_on_cursor(struct gui_window *win, int32_t lx, int32_t ly) {
-  if (!win) return COMP_CURSOR_ARROW;
+  if (!win || ed_save_dialog_is_open()) return COMP_CURSOR_ARROW;
   if (!ed_is_aguas()) return (ly >= EDITOR_TOOLBAR_H) ? COMP_CURSOR_TEXT : COMP_CURSOR_ARROW;
   int idx = -1;
   if (ed_hit_aguas(win->surface.width, lx, ly, &idx) != ED_HZ_NONE) return COMP_CURSOR_HAND;
   int32_t gw = g_show_gutter ? ED_GUTTER_W : 0;
-  return (ly >= ED_TOP_H && ly < (int32_t)win->surface.height - ED_STATUS_H && lx >= gw)
-             ? COMP_CURSOR_TEXT : COMP_CURSOR_ARROW;
+  return (ly >= ED_TOP_H && ly < (int32_t)win->surface.height - ED_STATUS_H && lx >= gw) ? COMP_CURSOR_TEXT : COMP_CURSOR_ARROW;
 }
 
 static void text_editor_window_hover(struct gui_window *win, int32_t lx, int32_t ly) {
-  if (!win || !ed_is_aguas()) return;
-  int idx = -1, hz = ed_hit_aguas(win->surface.width, lx, ly, &idx);
-  if (g_open_menu >= 0 && hz == ED_HZ_MENU && idx >= 0 && idx != g_open_menu) {
-    g_open_menu = idx; g_hover_zone = hz; g_hover_idx = idx;
-    compositor_invalidate(win->id);
+  if (!win) return;
+  if (ed_save_dialog_is_open()) {
+    if (ed_save_dialog_handle_hover(win->surface.width, win->surface.height, lx, ly)) compositor_invalidate(win->id);
     return;
   }
-  if (hz != g_hover_zone || idx != g_hover_idx) {
-    g_hover_zone = hz; g_hover_idx = idx;
-    compositor_invalidate(win->id);
+  if (!ed_is_aguas()) return;
+  int idx = -1, hz = ed_hit_aguas(win->surface.width, lx, ly, &idx);
+  if (g_open_menu >= 0 && hz == ED_HZ_MENU && idx >= 0 && idx != g_open_menu) {
+    g_open_menu = idx; g_hover_zone = hz; g_hover_idx = idx; compositor_invalidate(win->id); return;
   }
+  if (hz != g_hover_zone || idx != g_hover_idx) { g_hover_zone = hz; g_hover_idx = idx; compositor_invalidate(win->id); }
 }
 
 static void ed_click_canvas(struct text_editor_app *app, int32_t lx, int32_t ly) {
@@ -432,25 +441,20 @@ static void ed_click_canvas(struct text_editor_app *app, int32_t lx, int32_t ly)
 static void text_editor_window_mouse(struct gui_window *win, int32_t x, int32_t y, uint8_t btns) {
   if (!win || !win->user_data) return;
   struct text_editor_app *app = (struct text_editor_app *)win->user_data;
+  if (ed_save_dialog_is_open()) { (void)ed_save_dialog_handle_mouse(app, x, y, btns); compositor_invalidate(win->id); return; }
   if (!(btns & 0x01)) {
-    if (g_press_zone != ED_HZ_NONE) {
-      g_press_zone = ED_HZ_NONE; g_press_idx = -1;
-      compositor_invalidate(win->id);
-    }
+    if (g_press_zone != ED_HZ_NONE) { g_press_zone = ED_HZ_NONE; g_press_idx = -1; compositor_invalidate(win->id); }
     return;
   }
   if (!ed_is_aguas()) {
-    if (y >= 2 && y < 20 && x >= EDITOR_BTN_SAVE_X && x < EDITOR_BTN_SAVE_X + EDITOR_BTN_SAVE_W)
-      text_editor_save(app);
-    else if (y >= 2 && y < 20 && x >= EDITOR_BTN_OPEN_X && x < EDITOR_BTN_OPEN_X + EDITOR_BTN_OPEN_W)
-      file_manager_open();
+    if (y >= 2 && y < 20 && x >= EDITOR_BTN_SAVE_X && x < EDITOR_BTN_SAVE_X + EDITOR_BTN_SAVE_W) text_editor_save(app);
+    else if (y >= 2 && y < 20 && x >= EDITOR_BTN_OPEN_X && x < EDITOR_BTN_OPEN_X + EDITOR_BTN_OPEN_W) file_manager_open();
     return;
   }
   int idx = -1, hz = ed_hit_aguas(win->surface.width, x, y, &idx);
   g_press_zone = hz; g_press_idx = idx;
   if (hz == ED_HZ_DROP) {
-    const struct ed_drop_entry *items = NULL;
-    int cnt = ed_menu_items(g_open_menu, &items);
+    const struct ed_drop_entry *items = NULL; int cnt = ed_menu_items(g_open_menu, &items);
     if (items && idx >= 0 && idx < cnt) ed_run_action(app, items[idx].action);
     return;
   }
@@ -461,9 +465,7 @@ static void text_editor_window_mouse(struct gui_window *win, int32_t x, int32_t 
   else if (hz == ED_HZ_TAB_CLOSE) ed_tab_close(app, idx);
   else if (hz == ED_HZ_TAB) ed_tab_switch(app, idx);
   else if (hz == ED_HZ_NEW_TAB) ed_tab_new(app, NULL);
-  else if (y >= ED_TOP_H && y < (int32_t)win->surface.height - ED_STATUS_H) {
-    g_select_all = 0; ed_click_canvas(app, x, y);
-  }
+  else if (y >= ED_TOP_H && y < (int32_t)win->surface.height - ED_STATUS_H) { g_select_all = 0; ed_click_canvas(app, x, y); }
 }
 
 void text_editor_open(const char *path) {
@@ -518,20 +520,16 @@ void text_editor_open(const char *path) {
 }
 
 void text_editor_save(struct text_editor_app *app) {
-  if (!app || !app->path[0]) return;
-  struct vfs_metadata meta = {0, 0, 0x1FF};
-  vfs_create(app->path, 0x1, &meta);
-  struct file *f = vfs_open(app->path, 0x2);
-  if (!f) { ed_notice("Erro ao salvar"); return; }
-  for (int i = 0; i < app->line_count; ++i) {
-    vfs_write(f, app->lines[i], kstrlen(app->lines[i]));
-    vfs_write(f, "\n", 1);
+  if (!app) return;
+  if (!ed_path_has_directory(app->path)) {
+    ed_save_dialog_open(app, ed_on_saved);
+    return;
   }
-  vfs_close(f);
-  app->modified = 0;
-  if (app == &g_editor && g_active_tab >= 0 && g_active_tab < g_tab_count)
-    g_tabs[g_active_tab].modified = 0;
-  ed_notice("Salvo");
+  if (ed_save_dialog_write_file(app, app->path) != 0) {
+    ed_notice("Erro ao salvar");
+    return;
+  }
+  ed_on_saved(app, app->path);
 }
 
 static void ed_merge_next(struct text_editor_app *app, int upper) {
@@ -557,13 +555,14 @@ void text_editor_handle_key(struct text_editor_app *app, uint32_t keycode, char 
     return;
   }
   if (keycode == KEY_LEFT) {
-    if (app->cursor_col > 0) app->cursor_col--;
+    char *ln = app->lines[app->cursor_line];
+    if (app->cursor_col > 0) { app->cursor_col--; while (app->cursor_col > 0 && ((uint8_t)ln[app->cursor_col] & 0xC0u) == 0x80u) app->cursor_col--; }
     else if (app->cursor_line > 0) { app->cursor_line--; app->cursor_col = (int)kstrlen(app->lines[app->cursor_line]); }
     return;
   }
   if (keycode == KEY_RIGHT) {
-    int len = (int)kstrlen(app->lines[app->cursor_line]);
-    if (app->cursor_col < len) app->cursor_col++;
+    char *ln = app->lines[app->cursor_line]; int len = (int)kstrlen(ln);
+    if (app->cursor_col < len) { app->cursor_col++; while (app->cursor_col < len && ((uint8_t)ln[app->cursor_col] & 0xC0u) == 0x80u) app->cursor_col++; }
     else if (app->cursor_line < app->line_count - 1) { app->cursor_line++; app->cursor_col = 0; }
     return;
   }
@@ -571,15 +570,23 @@ void text_editor_handle_key(struct text_editor_app *app, uint32_t keycode, char 
   if (keycode == KEY_END) { app->cursor_col = (int)kstrlen(app->lines[app->cursor_line]); return; }
   if (keycode == KEY_DELETE) {
     char *ln = app->lines[app->cursor_line]; int len = (int)kstrlen(ln);
-    if (app->cursor_col < len) { for (int i = app->cursor_col; i < len; ++i) ln[i] = ln[i + 1]; app->modified = 1; }
-    else if (app->cursor_line < app->line_count - 1) ed_merge_next(app, app->cursor_line);
+    if (app->cursor_col < len) {
+      int end = app->cursor_col + 1;
+      while (end < len && ((uint8_t)ln[end] & 0xC0u) == 0x80u) end++;
+      int drop = end - app->cursor_col;
+      for (int i = app->cursor_col; i + drop <= len; ++i) ln[i] = ln[i + drop];
+      app->modified = 1;
+    } else if (app->cursor_line < app->line_count - 1) ed_merge_next(app, app->cursor_line);
     return;
   }
   if (ch == '\b') {
     if (app->cursor_col > 0) {
       char *ln = app->lines[app->cursor_line]; int len = (int)kstrlen(ln);
-      for (int i = app->cursor_col - 1; i < len; ++i) ln[i] = ln[i + 1];
-      app->cursor_col--; app->modified = 1;
+      int st = app->cursor_col - 1;
+      while (st > 0 && ((uint8_t)ln[st] & 0xC0u) == 0x80u) st--;
+      int drop = app->cursor_col - st;
+      for (int i = st; i + drop <= len; ++i) ln[i] = ln[i + drop];
+      app->cursor_col = st; app->modified = 1;
     } else if (app->cursor_line > 0) {
       int prev_len = (int)kstrlen(app->lines[app->cursor_line - 1]);
       ed_merge_next(app, app->cursor_line - 1);
@@ -600,11 +607,15 @@ void text_editor_handle_key(struct text_editor_app *app, uint32_t keycode, char 
     return;
   }
   if (ch == '\t') { text_editor_handle_key(app, 0u, ' '); text_editor_handle_key(app, 0u, ' '); return; }
-  if (ch >= 32 && ch < 127) {
-    char *ln = app->lines[app->cursor_line]; int len = (int)kstrlen(ln);
-    if (len < EDITOR_LINE_MAX - 1) {
-      for (int i = len; i >= app->cursor_col; --i) ln[i + 1] = ln[i];
-      ln[app->cursor_col++] = ch; app->modified = 1;
+  if (keycode < 0x100u && ch != 0) {
+    char u8[4]; unsigned n = keyboard_compose_cp850_to_utf8((unsigned char)ch, u8);
+    if (n > 0u) {
+      char *ln = app->lines[app->cursor_line]; int len = (int)kstrlen(ln);
+      if (len + (int)n < EDITOR_LINE_MAX - 1) {
+        for (int i = len; i >= app->cursor_col; --i) ln[i + (int)n] = ln[i];
+        for (unsigned k = 0u; k < n; ++k) ln[app->cursor_col + (int)k] = u8[k];
+        app->cursor_col += (int)n; app->modified = 1;
+      }
     }
   }
 }
@@ -805,6 +816,7 @@ static void ed_paint_aguas(struct text_editor_app *app) {
       }
     }
   }
+  if (ed_save_dialog_is_open()) ed_save_dialog_paint(app);
 }
 
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
@@ -841,7 +853,8 @@ void text_editor_paint(struct text_editor_app *app) {
     app_display_list_bridge_init(&g_editor_dl_bridge, g_editor_dl_cmds[0], g_editor_dl_cmds[1],
                                  TEXT_EDITOR_DL_CMD_CAP, g_editor_dl_text[0], g_editor_dl_text[1],
                                  TEXT_EDITOR_DL_TEXT_CAP);
-  if (app_display_list_bridge_render_window(&g_editor_dl_bridge, app->window,
+  if (!ed_save_dialog_is_open() &&
+      app_display_list_bridge_render_window(&g_editor_dl_bridge, app->window,
                                             text_editor_emit_display_list, app) == 0) return;
 #endif
   struct gui_surface *s = &app->window->surface;
@@ -863,4 +876,5 @@ void text_editor_paint(struct text_editor_app *app) {
   }
   char st[40]; ed_fmt_ln_col(app, st, sizeof(st));
   font_draw_string(s, f, 4, (int32_t)s->height - (int32_t)f->glyph_height - 4, st, th->text_muted);
+  if (ed_save_dialog_is_open()) ed_save_dialog_paint(app);
 }
