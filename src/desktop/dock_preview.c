@@ -234,9 +234,7 @@ int aguas_dock_preview_handle_mouse_down(int32_t x, int32_t y) {
     preview_card_rect(count, i, &cr);
     close_r = (struct gui_rect){cr.x + (int32_t)cr.width - 26, cr.y + 6, 18u, 18u};
     if (aguas_pt_in_rect(x, y, &close_r)) {
-      uint32_t wid = wins[i]->id;
-      if (g_aguas.ds) taskbar_remove_window(&g_aguas.ds->taskbar, wid);
-      compositor_destroy_window(wid);
+      desktop_close_window(g_aguas.ds, wins[i]);
       if (count <= 1) {
         g_aguas.dock_preview_open = 0;
         g_aguas.dock_preview_idx = -1;

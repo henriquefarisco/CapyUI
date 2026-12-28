@@ -30,6 +30,7 @@
 #include "gui/event.h"
 #include "gui/context_menu.h"
 #include "gui/desktop_icons.h"
+#include "internal/desktop_icons_internal.h"
 #include "gui/inline_prompt.h"
 #include "drivers/input/mouse.h"
 #include <stddef.h>
@@ -37,6 +38,43 @@
 static int desktop_overlay_active(struct desktop_session *ds) {
   return inline_prompt_is_open() || context_menu_is_open() ||
          (ds && ds->taskbar.menu_open) || aguas_shell_is_overlay_active();
+}
+
+/* Hover lives on the client surface. Leaving it for chrome, a different
+ * window or the shell must also repaint the old highlight. */
+static void desktop_update_hover(struct desktop_session *ds, int32_t x, int32_t y) {
+  static uint32_t client_id, button_id;
+  static int button = -1;
+  struct gui_window *win = desktop_overlay_active(ds) || ds->wm.drag_mode != WM_DRAG_NONE
+                               ? NULL : compositor_window_at(x, y);
+  uint32_t client = win && win->on_hover && !win->gfx_owner_pid &&
+                    y >= win->frame.y ? win->id : 0u;
+  if (client_id && client_id != client) {
+    struct gui_window *old = compositor_get_window(client_id);
+    if (old && old->on_hover && !old->gfx_owner_pid) old->on_hover(old, -1, -1);
+  }
+  client_id = client;
+
+  int next = -1;
+  if (win && y < win->frame.y) {
+    if (compositor_hit_close_button(win, x, y)) next = 0;
+    else if (compositor_hit_maximize_button(win, x, y)) next = 1;
+    else if (compositor_hit_minimize_button(win, x, y)) next = 2;
+  }
+  uint32_t id = next >= 0 ? win->id : 0u;
+  if (button == next && button_id == id) return;
+  /* Redraw the title on both transitions, even when only the cursor moved. */
+  for (int i = 0; i < 2; ++i) {
+    uint32_t target = i ? id : button_id;
+    if (!target || (i && target == button_id)) continue;
+    struct gui_window *w = compositor_get_window(target);
+    if (!w) continue;
+    uint32_t h = compositor_window_title_height();
+    struct gui_rect title = {w->frame.x, w->frame.y - (int32_t)h, w->frame.width, h};
+    compositor_invalidate_desktop_rect(&title);
+  }
+  button_id = id;
+  button = next;
 }
 
 int desktop_handle_mouse(struct desktop_session *ds) {
@@ -58,6 +96,8 @@ int desktop_handle_mouse(struct desktop_session *ds) {
 
       if (mev.dx != 0 || mev.dy != 0) {
         wm_handle_mouse_move(&ds->wm, ms.x, ms.y);
+        if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+          desktop_update_hover(ds, ms.x, ms.y);
         if ((mev.buttons & MOUSE_BUTTON_LEFT) &&
             !desktop_overlay_active(ds) &&
             ds->wm.drag_mode == WM_DRAG_NONE) {
@@ -69,7 +109,7 @@ int desktop_handle_mouse(struct desktop_session *ds) {
          *   - Senao, se o menu start esta aberto, atualiza hover_entry.
          *   - Senao, encaminha pro on_hover da janela sob o cursor.
          * Coordenadas locais sao calculadas pela window. */
-        if (!inline_prompt_is_open()) {
+        if (!inline_prompt_is_open() && ds->wm.drag_mode == WM_DRAG_NONE) {
           int shell_consumed = 0;
           if (context_menu_is_open()) {
             context_menu_handle_hover(ms.x, ms.y);
@@ -103,17 +143,8 @@ int desktop_handle_mouse(struct desktop_session *ds) {
             if (cwin) {
               int32_t fx0 = cwin->frame.x;
               int32_t fy0 = cwin->frame.y;
-              int32_t fx1 = fx0 + (int32_t)cwin->frame.width;
               int32_t fy1 = fy0 + (int32_t)cwin->frame.height;
-              int near_r = (ms.x >= fx1 - WM_RESIZE_GRIP_WIDTH && ms.x <= fx1);
-              int near_b = (ms.y >= fy1 - WM_RESIZE_GRIP_WIDTH && ms.y <= fy1);
-              int in_x = (ms.x >= fx0 && ms.x <= fx1);
-              int in_y = (ms.y >= fy0 && ms.y <= fy1);
-              if (cwin->resizable && in_x && in_y) {
-                if (near_r && near_b) ck = COMP_CURSOR_RESIZE_DIAG;
-                else if (near_r)      ck = COMP_CURSOR_RESIZE_H;
-                else if (near_b)      ck = COMP_CURSOR_RESIZE_V;
-              }
+              ck = wm_resize_cursor(cwin, ms.x, ms.y);
               if (ck == COMP_CURSOR_ARROW && cwin->on_cursor_hint &&
                   ms.y >= fy0 && ms.y < fy1) {
                 ck = cwin->on_cursor_hint(cwin, ms.x - fx0, ms.y - fy0);
@@ -127,6 +158,8 @@ int desktop_handle_mouse(struct desktop_session *ds) {
         }
       }
 
+      if ((mev.changed & mev.buttons & (MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT)) &&
+          !di_edit_finish()) continue;
       if (mev.changed & MOUSE_BUTTON_LEFT) {
         struct gui_window *win = NULL;
         int left_down = (mev.buttons & MOUSE_BUTTON_LEFT) ? 1 : 0;
@@ -159,13 +192,7 @@ int desktop_handle_mouse(struct desktop_session *ds) {
             if (win) {
               /* Check for close-button click in the title bar */
               if (compositor_hit_close_button(win, ms.x, ms.y)) {
-                uint32_t wid = win->id;
-                if (win->on_close) {
-                  win->on_close(win);
-                  win->on_close = NULL;
-                }
-                taskbar_remove_window(&ds->taskbar, wid);
-                compositor_destroy_window(wid);
+                desktop_close_window(ds, win);
                 /* If the closed window was the terminal, clear pointer */
                 if (ds->active_terminal &&
                     ds->active_terminal->window == win) {

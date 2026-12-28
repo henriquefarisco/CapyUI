@@ -1,4 +1,5 @@
 #include "apps/file_manager.h"
+#include "../file_interaction.h"
 #include "auth/session.h"
 #include "fs/capyfs_v3.h"
 #include "fs/vfs.h"
@@ -12,15 +13,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FM_SIDEBAR_W 180
-#define FM_AGUAS_TOPBAR_H 54
-#define FM_AGUAS_STATUS_H 26
+#define FM_PLACES 8
 #define FM_THUMB_W 60
 #define FM_THUMB_H 42
 #define FM_THUMB_SLOTS 4
 
 extern void file_manager_navigate_forward(struct file_manager_app *app);
-extern int file_manager_can_go_back(const struct file_manager_app *app);
 extern int file_manager_can_go_forward(void);
 
 struct fm_thumb_slot {
@@ -37,11 +35,9 @@ struct fm_tb_layout {
   struct gui_rect view;
   struct gui_rect new_file;
   struct gui_rect new_dir;
-  struct gui_rect refresh;
-  struct gui_rect del;
 };
 
-static int g_fm_grid_mode = 1;
+int g_fm_grid_mode = 1;
 static struct fm_thumb_slot g_thumbs[FM_THUMB_SLOTS];
 static uint32_t g_thumb_next = 0u;
 static int g_fm_hover_zone = 0; /* 0=none, 1=sidebar, 2=toolbar, 3=entry */
@@ -217,59 +213,10 @@ static void fm_blit_thumb(struct gui_surface *s, int32_t x, int32_t y,
   }
 }
 
-static uint32_t g_fm_folder_cache[48u * 38u];
-static uint32_t g_fm_folder_cache_bg = 0xFFFFFFFFu;
-static int g_fm_folder_cache_ready = 0;
-
 static void fm_draw_blue_folder(struct gui_surface *s, int32_t x, int32_t y,
                                 int compact) {
-  if (compact) {
-    struct gui_rect tab = {x, y, 9u, 5u};
-    struct gui_rect back = {x, y + 2, 18u, 11u};
-    struct gui_rect front = {x, y + 4, 18u, 11u};
-    comp2_fill_rounded_rect(s, NULL, &tab, 2u, 0x002374E1u, 255u);
-    comp2_fill_rounded_rect(s, NULL, &back, 2u, 0x002374E1u, 255u);
-    comp2_fill_rounded_rect_vgrad(s, NULL, &front, 3u,
-                                  0x004FA4FFu, 0x001E6EE0u, 255u);
-    return;
-  }
-  const struct gui_theme_v2 *t2 = comp2_theme();
-  uint32_t bg_hint = t2->dark_mode ? 0x001E2E40u : 0x00EEF6F7u;
-  if (!g_fm_folder_cache_ready || g_fm_folder_cache_bg != bg_hint) {
-    struct gui_surface cs = {g_fm_folder_cache, 48u, 38u, 48u * 4u};
-    struct gui_rect tab = {0, 0, 22u, 12u};
-    struct gui_rect back = {0, 5, 48u, 28u};
-    struct gui_rect sheen = {4, 8, 40u, 4u};
-    struct gui_rect front = {0, 10, 48u, 28u};
-    struct gui_rect top_hi = {4, 11, 40u, 1u};
-    struct gui_rect bot_rim = {5, 37, 38u, 1u};
-    for (uint32_t i = 0u; i < 48u * 38u; ++i) {
-      g_fm_folder_cache[i] = 0xFF000000u | bg_hint;
-    }
-    comp2_fill_rounded_rect(&cs, NULL, &tab, 4u, 0x002374E1u, 255u);
-    comp2_fill_rounded_rect(&cs, NULL, &back, 5u, 0x002374E1u, 255u);
-    comp2_fill_rounded_rect(&cs, NULL, &sheen, 2u, 0x0092CBFFu, 165u);
-    comp2_fill_rounded_rect_vgrad(&cs, NULL, &front, 6u,
-                                  0x004FA4FFu, 0x001E6EE0u, 255u);
-    comp2_fill_rect_alpha(&cs, NULL, &top_hi, 0x00A8DCFFu, 175u);
-    comp2_stroke_rounded_rect(&cs, NULL, &front, 6u, 1u, 0x00185BC0u, 130u);
-    comp2_fill_rect_alpha(&cs, NULL, &bot_rim, 0x0013489Au, 180u);
-    g_fm_folder_cache_bg = bg_hint;
-    g_fm_folder_cache_ready = 1;
-  }
-  uint32_t pitch_px = s->pitch / 4u;
-  for (int32_t r = 0; r < 38; ++r) {
-    int32_t py = y + r;
-    if (py < 0 || (uint32_t)py >= s->height) continue;
-    uint32_t *dline = s->pixels + (size_t)py * pitch_px;
-    const uint32_t *srow = g_fm_folder_cache + (size_t)r * 48u;
-    for (int32_t c = 0; c < 48; ++c) {
-      int32_t px = x + c;
-      if (px < 0 || (uint32_t)px >= s->width) continue;
-      uint32_t val = srow[c];
-      if ((val & 0xFF000000u) == 0u) dline[px] = val;
-    }
-  }
+  comp2_draw_icon(s, NULL, x, y - (compact ? 0 : 5), compact ? 16u : 48u,
+                  CAPY_ICON_FOLDER, comp2_theme()->dark_mode ? 0x007ABFFFu : 0x001F70CFu, 255u);
 }
 
 static void fm_draw_drive_icon(struct gui_surface *s, int32_t x, int32_t y) {
@@ -288,8 +235,8 @@ static void fm_draw_drive_icon(struct gui_surface *s, int32_t x, int32_t y) {
   comp2_draw_circle_aa(s, NULL, x + 18, y + 14, 1, led, 255u);
 }
 
-static void fm_sidebar_places(char out_paths[7][FM_PATH_MAX],
-                              const char *out_labels[7], uint16_t out_icons[7]) {
+static void fm_sidebar_places(char out_paths[FM_PLACES][FM_PATH_MAX],
+                              const char *out_labels[FM_PLACES], uint16_t out_icons[FM_PLACES]) {
   const char *home = fm_initial_path();
   kstrcpy(out_paths[0], FM_PATH_MAX, home);
   out_labels[0] = "In\xc3\xad" "cio";
@@ -318,28 +265,21 @@ static void fm_sidebar_places(char out_paths[7][FM_PATH_MAX],
   fm_join_path(home, "Videos", out_paths[6], FM_PATH_MAX);
   out_labels[6] = "V\xc3\xad" "deos";
   out_icons[6] = CAPY_ICON_VIDEO;
+
+  kstrcpy(out_paths[7], FM_PATH_MAX, "/Music");
+  out_labels[7] = APP_T("Áudios do sistema", "System audio", "Audio del sistema");
+  out_icons[7] = CAPY_ICON_MUSIC;
 }
 
 static void fm_compute_toolbar_layout(uint32_t sw, struct fm_tb_layout *tb) {
-  int32_t tx = FM_SIDEBAR_W + 14;
-  int32_t y = 13;
-  uint32_t nf_w = sw >= 660u ? 84u : 68u;
-  uint32_t nd_w = sw >= 660u ? 74u : 62u;
-  uint32_t right_w = 28u + 6u + nf_w + 6u + nd_w + 6u + 28u + 6u + 30u;
-  int32_t rx = (int32_t)sw - (int32_t)right_w - 14;
-  int32_t path_x = tx + 98;
-  uint32_t path_w = (rx > path_x + 76) ? (uint32_t)(rx - path_x - 8) : 68u;
-
-  tb->back = (struct gui_rect){tx, y, 28u, 28u};
-  tb->fwd = (struct gui_rect){tx + 32, y, 28u, 28u};
-  tb->up = (struct gui_rect){tx + 64, y, 28u, 28u};
-  tb->path = (struct gui_rect){path_x, y, path_w, 28u};
-  tb->view = (struct gui_rect){rx, y, 28u, 28u};
-  tb->new_file = (struct gui_rect){rx + 34, y, nf_w, 28u};
-  tb->new_dir = (struct gui_rect){rx + 34 + (int32_t)nf_w + 6, y, nd_w, 28u};
-  tb->refresh = (struct gui_rect){
-      tb->new_dir.x + (int32_t)nd_w + 6, y, 28u, 28u};
-  tb->del = (struct gui_rect){tb->refresh.x + 34, y, 30u, 28u};
+  int32_t x = FM_SIDEBAR_W + 10, right = (int32_t)sw - 12;
+  tb->back = (struct gui_rect){x, 10, 34u, 34u};
+  tb->fwd = (struct gui_rect){x + 36, 10, 34u, 34u};
+  tb->up = (struct gui_rect){x + 72, 10, 34u, 34u};
+  tb->view = (struct gui_rect){right - 114, 10, 34u, 34u};
+  tb->new_file = (struct gui_rect){right - 72, 10, 34u, 34u};
+  tb->new_dir = (struct gui_rect){right - 34, 10, 34u, 34u};
+  tb->path = (struct gui_rect){x + 112, 10, (uint32_t)(tb->view.x - x - 118), 34u};
 }
 
 static void fm_grid_metrics(uint32_t surface_w, int32_t *out_x0, int32_t *out_cw,
@@ -355,8 +295,48 @@ static void fm_grid_metrics(uint32_t surface_w, int32_t *out_x0, int32_t *out_cw
   if (out_cols) *out_cols = cols;
 }
 
+int fm_columns(struct file_manager_app *app) {
+  int cols = 1;
+  if (g_fm_grid_mode && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+    fm_grid_metrics(app->window->surface.width, NULL, NULL, NULL, &cols);
+  return cols;
+}
+
+/* The painter, pointer, inline editor and drop target share these bounds. */
+int fm_aguas_rect(struct file_manager_app *app, int idx, struct gui_rect *r) {
+  struct gui_surface *s = &app->window->surface;
+  int rel = idx - app->scroll_offset;
+  if (rel < 0 || idx >= app->entry_count) return 0;
+  int32_t x = FM_SIDEBAR_W + 16, y = FM_AGUAS_TOPBAR_H + 14;
+  if (g_fm_grid_mode) {
+    int cols, w, h;
+    fm_grid_metrics(s->width, &x, &w, &h, &cols);
+    *r = (struct gui_rect){x + (rel % cols) * (w + 12),
+                           y + (rel / cols) * (h + 12), (uint32_t)w, (uint32_t)h};
+  } else {
+    *r = (struct gui_rect){x, FM_LIST_Y + rel * 34, s->width - FM_SIDEBAR_W - 32u, 30u};
+  }
+  return r->y + (int32_t)r->height <= (int32_t)s->height - FM_AGUAS_STATUS_H;
+}
+
+int fm_aguas_entry_at(struct file_manager_app *app, int32_t x, int32_t y) {
+  struct gui_rect r;
+  for (int i = app->scroll_offset; fm_aguas_rect(app, i, &r); ++i)
+    if (fm_pt_in_rect(&r, x, y)) return i;
+  return -1;
+}
+
+void fm_reveal(struct file_manager_app *app) {
+  if (comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) return;
+  int cols = fm_columns(app);
+  app->scroll_offset -= app->scroll_offset % cols;
+  struct gui_rect r;
+  if (app->selected >= 0 && !fm_aguas_rect(app, app->selected, &r))
+    app->scroll_offset = app->selected - app->selected % cols;
+}
+
 static void paint_toolbar_btn(struct gui_surface *s, const struct gui_rect *r,
-                              uint16_t icon, const char *txt, uint32_t bg,
+                              uint16_t icon, uint32_t bg,
                               uint32_t fg, int hovered, int enabled,
                               int glyph_kind) {
   const struct gui_theme_v2 *t2 = comp2_theme();
@@ -364,35 +344,51 @@ static void paint_toolbar_btn(struct gui_surface *s, const struct gui_rect *r,
   uint32_t rim = (enabled && hovered)
                      ? t2->accent
                      : (t2->dark_mode ? 0x00384E64u : 0x00FFFFFFu);
-  uint8_t rim_a = (enabled && hovered) ? 215u : (t2->dark_mode ? 170u : 210u);
+  uint8_t rim_a = (enabled && hovered) ? 104u : (t2->dark_mode ? 170u : 210u);
   uint8_t fg_a = enabled ? 255u : 115u;
 
-  comp2_fill_rounded_rect(s, NULL, r, 10u, fill, enabled ? 245u : 185u);
-  comp2_stroke_rounded_rect(s, NULL, r, 10u, 1u, rim, rim_a);
+  if (hovered && enabled) {
+    comp2_fill_rounded_rect(s, NULL, r, 10u, fill, 245u);
+    comp2_stroke_rounded_rect(s, NULL, r, 10u, 1u, rim, rim_a);
+  }
 
   if (glyph_kind == 1) { /* up chevron */
     int32_t cx = r->x + (int32_t)r->width / 2;
-    int32_t cy = r->y + 14;
-    comp2_draw_line_aa(s, NULL, cx - 5, cy + 2, cx, cy - 3, fg, fg_a);
-    comp2_draw_line_aa(s, NULL, cx, cy - 3, cx + 5, cy + 2, fg, fg_a);
-  } else if (glyph_kind == 2) { /* refresh arc */
-    int32_t cx = r->x + (int32_t)r->width / 2;
-    int32_t cy = r->y + 14;
-    comp2_draw_line_aa(s, NULL, cx - 5, cy, cx - 2, cy - 4, fg, fg_a);
-    comp2_draw_line_aa(s, NULL, cx - 2, cy - 4, cx + 4, cy - 3, fg, fg_a);
-    comp2_draw_line_aa(s, NULL, cx + 5, cy, cx + 2, cy + 4, fg, fg_a);
-    comp2_draw_line_aa(s, NULL, cx + 2, cy + 4, cx - 4, cy + 3, fg, fg_a);
-    comp2_draw_line_aa(s, NULL, cx + 4, cy - 3, cx + 5, cy - 6, fg, fg_a);
+    int32_t cy = r->y + 17;
+    comp2_draw_line_aa(s, NULL, cx - 6, cy, cx, cy - 6, fg, fg_a);
+    comp2_draw_line_aa(s, NULL, cx, cy - 6, cx + 6, cy, fg, fg_a);
+    comp2_draw_line_aa(s, NULL, cx, cy - 6, cx, cy + 7, fg, fg_a);
   } else if (icon != CAPY_ICON_COUNT) {
-    int32_t ix = txt ? (r->x + 8) : (r->x + ((int32_t)r->width - 14) / 2);
-    comp2_draw_icon(s, NULL, ix, r->y + 7, 14u, icon, fg, fg_a);
+    int create = icon == CAPY_ICON_FILE_TEXT || icon == CAPY_ICON_FOLDER;
+    comp2_draw_icon(s, NULL, r->x + (create ? 5 : 8), r->y + (create ? 6 : 8),
+                    18u, icon, fg, fg_a);
+    if (create) {
+      struct gui_rect badge = {r->x + 17, r->y + 17, 13, 13};
+      comp2_fill_rounded_rect(s, NULL, &badge, 6, t2->dark_mode ? 0x0065DFBEu : t2->accent, 255);
+      comp2_draw_icon(s, NULL, badge.x + 1, badge.y + 1, 11, CAPY_ICON_PLUS,
+                      t2->dark_mode ? 0x00102328u : 0x00FFFFFFu, 255);
+    }
   }
-  if (txt) {
-    int32_t tx = r->x + (icon != CAPY_ICON_COUNT ? 25 : 8);
-    comp2_draw_text_ellipsized(s, NULL, tx, r->y + 6,
-                               r->width > 28u ? r->width - 28u : 20u,
-                               CAPY_FONT_CAPTION, txt, fg, fg_a);
+}
+
+/* Keep short extensions visible even with every detail column enabled. */
+static const char *fm_display_name(const struct fm_entry *e, unsigned width,
+                                   unsigned font, char *buf, size_t cap) {
+  if (comp2_measure_text(font, e->name) <= width) return e->name;
+  const char *ext = "";
+  if (!(e->mode & VFS_MODE_DIR)) {
+    for (size_t i = 1; i < sizeof(e->name) && e->name[i]; ++i)
+      if (e->name[i] == '.') ext = e->name + i;
   }
+  if (kstrlen(ext) > 8 || comp2_measure_text(font, ext) + 30u > width) ext = "";
+  size_t len = kstrlen(e->name) - kstrlen(ext);
+  do {
+    len = name_prev(e->name, len);
+    kstrcpy(buf, len + 1, e->name);
+    kbuf_append(buf, cap, "...");
+    kbuf_append(buf, cap, ext);
+  } while (len && comp2_measure_text(font, buf) > width);
+  return buf;
 }
 
 static uint16_t fm_entry_icon(const struct fm_entry *e) {
@@ -403,12 +399,21 @@ static uint16_t fm_entry_icon(const struct fm_entry *e) {
   return CAPY_ICON_FILE_TEXT;
 }
 
+const char *fm_entry_type(const struct fm_entry *e) {
+  uint16_t icon = fm_entry_icon(e);
+  return icon == CAPY_ICON_FOLDER ? APP_T("Pasta", "Folder", "Carpeta") :
+         icon == CAPY_ICON_IMAGE ? APP_T("Imagem", "Image", "Imagen") :
+         icon == CAPY_ICON_VIDEO ? APP_T("Vídeo", "Video", "Vídeo") :
+         icon == CAPY_ICON_MUSIC ? APP_T("Áudio", "Audio", "Audio") :
+         APP_T("Arquivo", "File", "Archivo");
+}
+
 int file_manager_aguas_paint(struct file_manager_app *app) {
   struct gui_surface *s;
   const struct gui_theme_v2 *t2 = comp2_theme();
-  char place_paths[7][FM_PATH_MAX];
-  const char *place_labels[7];
-  uint16_t place_icons[7];
+  char place_paths[FM_PLACES][FM_PATH_MAX];
+  const char *place_labels[FM_PLACES];
+  uint16_t place_icons[FM_PLACES];
   struct fm_tb_layout tb;
   uint32_t pill_bg;
   uint32_t card_fill;
@@ -439,7 +444,7 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
   fm_sidebar_places(place_paths, place_labels, place_icons);
   comp2_draw_text(s, NULL, 18, 14, CAPY_FONT_CAPTION, "Locais",
                   t2->text_secondary, 255u);
-  for (int i = 0; i < 7; ++i) {
+  for (int i = 0; i < FM_PLACES; ++i) {
     struct gui_rect pr = {10, 34 + i * 32, FM_SIDEBAR_W - 20u, 29u};
     int active = fm_path_equal(app->current_path, place_paths[i]);
     int hov = (g_fm_hover_zone == 1 && g_fm_hover_idx == i);
@@ -449,12 +454,12 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
       if (t2->dark_mode) {
         comp2_fill_rounded_rect_vgrad(s, NULL, &pr, 11u,
                                       0x001D6056u, 0x00154842u, 255u);
-        comp2_stroke_rounded_rect(s, NULL, &pr, 11u, 1u, 0x00379B88u, 170u);
+        comp2_stroke_rounded_rect(s, NULL, &pr, 11u, 1u, 0x00379B88u, 65u);
         fg = 0x00ECFFF9u;
         ic_col = 0x0064F7D9u;
       } else {
         comp2_fill_rounded_rect_vgrad(s, NULL, &pr, 11u,
-                                      0x008EE7C1u, 0x00A8EDD0u, 255u);
+                                      0x00C0EBDCu, 0x00CBEFE0u, 255u);
         comp2_stroke_rounded_rect(s, NULL, &pr, 11u, 1u, 0x00B8F5DBu, 190u);
         fg = 0x000D2E2Cu;
         ic_col = 0x000D2E2Cu;
@@ -471,7 +476,7 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
   }
 
   /* Bottom "Disco CapyOS" storage card with drive icon, bar & % */
-  if (s->height > 316u) {
+  if (s->height >= 390u) {
     uint32_t pct = 55u;
     char usage[48];
     struct gui_rect scard = {12, (int32_t)s->height - 92,
@@ -502,51 +507,44 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
                                t2->text_primary, 255u);
   }
 
-  /* Top toolbar: < > ^ [path] [view] [+ Arquivo] [+ Pasta] [refresh] [trash] */
+  /* Top toolbar: < > ^ [path] [view] [file+] [folder+] */
   fm_compute_toolbar_layout(s->width, &tb);
   {
     struct gui_rect tsep = {FM_SIDEBAR_W + 1, FM_AGUAS_TOPBAR_H - 1,
                             s->width - FM_SIDEBAR_W - 1u, 1u};
     int can_back = file_manager_can_go_back(app);
     int can_fwd = file_manager_can_go_forward();
-    int can_del = (app->selected >= 0 && app->selected < app->entry_count);
+    int can_up = !fm_path_equal(app->current_path, fm_initial_path());
 
-    paint_toolbar_btn(s, &tb.back, CAPY_ICON_CHEVRON_LEFT, NULL, pill_bg,
+    paint_toolbar_btn(s, &tb.back, CAPY_ICON_CHEVRON_LEFT, pill_bg,
                       t2->text_primary,
                       g_fm_hover_zone == 2 && g_fm_hover_idx == 0, can_back, 0);
-    paint_toolbar_btn(s, &tb.fwd, CAPY_ICON_CHEVRON_RIGHT, NULL, pill_bg,
+    paint_toolbar_btn(s, &tb.fwd, CAPY_ICON_CHEVRON_RIGHT, pill_bg,
                       t2->text_primary,
                       g_fm_hover_zone == 2 && g_fm_hover_idx == 1, can_fwd, 0);
-    paint_toolbar_btn(s, &tb.up, CAPY_ICON_COUNT, NULL, pill_bg,
+    paint_toolbar_btn(s, &tb.up, CAPY_ICON_COUNT, pill_bg,
                       t2->text_primary,
-                      g_fm_hover_zone == 2 && g_fm_hover_idx == 2, 1, 1);
+                      g_fm_hover_zone == 2 && g_fm_hover_idx == 2, can_up, 1);
 
     /* Elevated frosted path pill */
     comp2_fill_rounded_rect(s, NULL, &tb.path, 10u,
                             t2->dark_mode ? 0x001A2838u : 0x00EFF6F6u, 245u);
     comp2_stroke_rounded_rect(s, NULL, &tb.path, 10u, 1u, card_rim, 210u);
-    comp2_draw_text_ellipsized(s, NULL, tb.path.x + 12, tb.path.y + 6,
+    comp2_draw_text_ellipsized(s, NULL, tb.path.x + 12, tb.path.y + 8,
                                tb.path.width > 20u ? tb.path.width - 20u : 24u,
                                CAPY_FONT_BODY, app->current_path,
                                t2->text_primary, 255u);
 
     paint_toolbar_btn(s, &tb.view,
-                      g_fm_grid_mode ? CAPY_ICON_LIST : CAPY_ICON_GRID, NULL,
+                      g_fm_grid_mode ? CAPY_ICON_LIST : CAPY_ICON_GRID,
                       pill_bg, t2->text_primary,
                       g_fm_hover_zone == 2 && g_fm_hover_idx == 3, 1, 0);
-    paint_toolbar_btn(s, &tb.new_file, CAPY_ICON_PLUS, "Arquivo", pill_bg,
+    paint_toolbar_btn(s, &tb.new_file, CAPY_ICON_FILE_TEXT, pill_bg,
                       t2->text_primary,
                       g_fm_hover_zone == 2 && g_fm_hover_idx == 4, 1, 0);
-    paint_toolbar_btn(s, &tb.new_dir, CAPY_ICON_PLUS, "Pasta", pill_bg,
+    paint_toolbar_btn(s, &tb.new_dir, CAPY_ICON_FOLDER, pill_bg,
                       t2->text_primary,
                       g_fm_hover_zone == 2 && g_fm_hover_idx == 5, 1, 0);
-    paint_toolbar_btn(s, &tb.refresh, CAPY_ICON_COUNT, NULL, pill_bg,
-                      t2->text_primary,
-                      g_fm_hover_zone == 2 && g_fm_hover_idx == 6, 1, 2);
-    paint_toolbar_btn(s, &tb.del, CAPY_ICON_TRASH, NULL,
-                      can_del ? t2->danger_bg : pill_bg,
-                      can_del ? t2->danger_fg : t2->text_secondary,
-                      g_fm_hover_zone == 2 && g_fm_hover_idx == 7, can_del, 0);
     comp2_fill_rect_alpha(s, NULL, &tsep, t2->border_subtle, 175u);
   }
 
@@ -554,6 +552,12 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
   {
     int32_t body_y = FM_AGUAS_TOPBAR_H + 14;
     int32_t body_bot = (int32_t)s->height - FM_AGUAS_STATUS_H;
+    if (!g_fm_grid_mode) {
+      struct gui_rect header = {FM_SIDEBAR_W + 16, FM_AGUAS_TOPBAR_H + 3,
+                                s->width - FM_SIDEBAR_W - 32u, 32u};
+      fm_draw_details(app, header, -1, NULL);
+      body_y = FM_LIST_Y;
+    }
     if (app->entry_count == 0) {
       int32_t avail_w = (int32_t)s->width - FM_SIDEBAR_W;
       int32_t avail_h = body_bot - body_y;
@@ -565,7 +569,7 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
                                           : 12),
                             ew, eh};
       const char *t_empty = "Pasta vazia";
-      const char *t_hint = "Use + Arquivo ou + Pasta para criar itens.";
+      const char *t_hint = "Use os ícones de criação na barra.";
       uint32_t tw1 = comp2_measure_text(CAPY_FONT_HEADING, t_empty);
       uint32_t tw2 = comp2_measure_text(CAPY_FONT_CAPTION, t_hint);
       comp2_fill_rounded_rect(s, NULL, &ec, 14u, card_fill, 230u);
@@ -584,15 +588,10 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
                                    t2->text_secondary, 255u);
       }
     } else if (g_fm_grid_mode) {
-      int32_t gx0 = 0, cw = 0, ch = 0;
-      int cols = 0;
-      fm_grid_metrics(s->width, &gx0, &cw, &ch, &cols);
       for (int i = app->scroll_offset; i < app->entry_count; ++i) {
-        int rel = i - app->scroll_offset;
-        int col = rel % cols;
-        int row = rel / cols;
-        struct gui_rect card = {gx0 + col * (cw + 12), body_y + row * (ch + 12),
-                                (uint32_t)cw, (uint32_t)ch};
+        struct gui_rect card;
+        if (!fm_aguas_rect(app, i, &card)) break;
+        int32_t cw = (int32_t)card.width, ch = (int32_t)card.height;
         struct fm_entry *e = &app->entries[i];
         int sel = (i == app->selected);
         int hov = (g_fm_hover_zone == 3 && g_fm_hover_idx == i);
@@ -600,14 +599,13 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
         char full[FM_PATH_MAX];
         uint32_t c_bg = sel ? (t2->dark_mode ? 0x001B4641u : 0x00CBEFE0u)
                             : fm_hover_bg(card_fill, hov);
-        uint32_t c_rim = sel ? (t2->dark_mode ? 0x0064F7D9u : 0x000D876Eu)
+        uint32_t c_rim = sel ? (t2->dark_mode ? 0x006BCBBEu : 0x003C9E85u)
                              : (hov ? t2->accent : card_rim);
-        if (card.y + (int32_t)card.height > body_bot) break;
 
         comp2_fill_rounded_rect(s, NULL, &card, 14u, c_bg,
                                 (sel || hov) ? 250u : 232u);
-        comp2_stroke_rounded_rect(s, NULL, &card, 14u, sel ? 2u : 1u, c_rim,
-                                  (sel || hov) ? 230u : 205u);
+        comp2_stroke_rounded_rect(s, NULL, &card, 14u, 1u, c_rim,
+                                  (sel || hov) ? 78u : 175u);
 
         fm_join_path(app->current_path, e->name, full, sizeof(full));
         if (!(e->mode & VFS_MODE_DIR) && fm_is_image_name(e->name)) {
@@ -634,21 +632,19 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
             comp2_draw_text(s, NULL, card.x + (cw - (int32_t)tw) / 2, ly,
                             CAPY_FONT_CAPTION, e->name, lcol, 255u);
           } else {
-            comp2_draw_text_ellipsized(s, NULL, card.x + 8, ly,
-                                       (uint32_t)cw - 16u, CAPY_FONT_CAPTION,
-                                       e->name, lcol, 255u);
+            char label[sizeof(e->name) + 4];
+            const char *fit = fm_display_name(e, (uint32_t)cw - 16u, CAPY_FONT_CAPTION,
+                                              label, sizeof(label));
+            comp2_draw_text(s, NULL, card.x + 8, ly, CAPY_FONT_CAPTION, fit, lcol, 255u);
           }
         }
       }
     } else {
-      int32_t y = body_y;
-      uint32_t rw = s->width > (uint32_t)(FM_SIDEBAR_W + 32)
-                        ? s->width - (uint32_t)(FM_SIDEBAR_W + 32)
-                        : 120u;
-      for (int i = app->scroll_offset;
-           i < app->entry_count && y + 32 <= body_bot; ++i) {
+      for (int i = app->scroll_offset; i < app->entry_count; ++i) {
+        struct gui_rect row_r;
+        if (!fm_aguas_rect(app, i, &row_r)) break;
+        uint32_t rw = row_r.width;
         struct fm_entry *e = &app->entries[i];
-        struct gui_rect row_r = {FM_SIDEBAR_W + 16, y, rw, 30u};
         int sel = (i == app->selected);
         int hov = (g_fm_hover_zone == 3 && g_fm_hover_idx == i);
         uint32_t rbg = sel ? (t2->dark_mode ? 0x001B4641u : 0x00CBEFE0u)
@@ -657,7 +653,7 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
                                 (sel || hov) ? 248u : 220u);
         if (sel || hov) {
           comp2_stroke_rounded_rect(s, NULL, &row_r, 10u, 1u,
-                                    sel ? t2->accent : card_rim, 220u);
+                                    sel ? t2->accent : card_rim, 66u);
         }
         if (e->mode & VFS_MODE_DIR) {
           fm_draw_blue_folder(s, row_r.x + 10, row_r.y + 7, 1);
@@ -665,10 +661,12 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
           comp2_draw_icon(s, NULL, row_r.x + 10, row_r.y + 7, 16u,
                           fm_entry_icon(e), t2->text_secondary, 255u);
         }
-        comp2_draw_text_ellipsized(s, NULL, row_r.x + 36, row_r.y + 7,
-                                   rw - 48u, CAPY_FONT_BODY, e->name,
-                                   t2->text_primary, 255u);
-        y += 34;
+        char label[sizeof(e->name) + 4];
+        const char *fit = fm_display_name(e, fm_name_width(rw) - 44u, CAPY_FONT_BODY,
+                                          label, sizeof(label));
+        comp2_draw_text(s, NULL, row_r.x + 36, row_r.y + 7, CAPY_FONT_BODY,
+                        fit, t2->text_primary, 255u);
+        fm_draw_details(app, row_r, i, fm_entry_type(e));
       }
     }
   }
@@ -678,6 +676,18 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
     int32_t sy = (int32_t)s->height - FM_AGUAS_STATUS_H;
     struct gui_rect ssep = {FM_SIDEBAR_W + 1, sy,
                             s->width - FM_SIDEBAR_W - 1u, 1u};
+    const char *status = app->status_text[0] ? app->status_text : app->current_path;
+    if (!g_fm_grid_mode && !app->status_text[0] && !fm_picker_height())
+      status = APP_T("Horários da sessão · Botão direito no cabeçalho",
+                     "Session times · Right-click the header",
+                     "Horas de la sesión · Clic derecho en la cabecera");
+    if (g_fm_hover_zone == 3 && g_fm_hover_idx >= 0 &&
+        g_fm_hover_idx < app->entry_count && !app->status_text[0])
+      status = app->entries[g_fm_hover_idx].name;
+    if (!app->status_text[0] && g_fm_hover_zone == 2 && g_fm_hover_idx == 4)
+      status = APP_T("Novo arquivo", "New file", "Nuevo archivo");
+    if (!app->status_text[0] && g_fm_hover_zone == 2 && g_fm_hover_idx == 5)
+      status = APP_T("Nova pasta", "New folder", "Nueva carpeta");
     char count_buf[24];
     uint32_t cw_txt;
     count_buf[0] = '\0';
@@ -692,20 +702,21 @@ int file_manager_aguas_paint(struct file_manager_app *app) {
             ? s->width - (uint32_t)FM_SIDEBAR_W - cw_txt - 44u
             : 80u,
         CAPY_FONT_CAPTION,
-        app->status_text[0] ? app->status_text : app->current_path,
+        status,
         t2->text_secondary, 255u);
     comp2_draw_text(s, NULL, (int32_t)s->width - (int32_t)cw_txt - 16, sy + 6,
                     CAPY_FONT_CAPTION, count_buf, t2->text_secondary, 255u);
   }
+  fm_paint_interaction(app);
   return 0;
 }
 
 int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
                                     int32_t y) {
   const struct gui_theme_v2 *t2 = comp2_theme();
-  char place_paths[7][FM_PATH_MAX];
-  const char *place_labels[7];
-  uint16_t place_icons[7];
+  char place_paths[FM_PLACES][FM_PATH_MAX];
+  const char *place_labels[FM_PLACES];
+  uint16_t place_icons[FM_PLACES];
   uint32_t sw;
   if (!app || !app->window || t2->shell_mode != CAPY_SHELL_AGUAS ||
       app->window->surface.width < 360u) {
@@ -716,7 +727,7 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
   /* Sidebar quick places */
   if (x < FM_SIDEBAR_W) {
     fm_sidebar_places(place_paths, place_labels, place_icons);
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < FM_PLACES; ++i) {
       if (y >= 34 + i * 32 && y < 63 + i * 32) {
         file_manager_navigate(app, place_paths[i]);
         return 0;
@@ -743,72 +754,17 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
     }
     if (fm_pt_in_rect(&tb.view, x, y)) {
       g_fm_grid_mode = !g_fm_grid_mode;
+      fm_view_save();
+      fm_read_sizes(app);
+      fm_reveal(app);
       compositor_invalidate(app->window->id);
       return 0;
     }
-    if (fm_pt_in_rect(&tb.new_file, x, y)) {
-      char path[FM_PATH_MAX];
-      if (fm_unique_path(app, "novo_arquivo", ".txt", path, sizeof(path)) == 0 &&
-          vfs_create(path, VFS_MODE_FILE, NULL) == 0) {
-        fm_set_ok_status(app, "Arquivo criado");
-        file_manager_load_path(app, app->current_path, 1);
-      }
-      return 0;
-    }
-    if (fm_pt_in_rect(&tb.new_dir, x, y)) {
-      char path[FM_PATH_MAX];
-      if (fm_unique_path(app, "nova_pasta", NULL, path, sizeof(path)) == 0 &&
-          vfs_create(path, VFS_MODE_DIR, NULL) == 0) {
-        fm_set_ok_status(app, "Pasta criada");
-        file_manager_load_path(app, app->current_path, 1);
-      }
-      return 0;
-    }
-    if (fm_pt_in_rect(&tb.refresh, x, y)) {
-      file_manager_load_path(app, app->current_path, 1);
-      return 0;
-    }
-    if (fm_pt_in_rect(&tb.del, x, y) && app->selected >= 0) {
-      fm_request_delete_selected(app);
-      return 0;
-    }
+    if (fm_pt_in_rect(&tb.new_file, x, y)) fm_create_item(app, 0);
+    else if (fm_pt_in_rect(&tb.new_dir, x, y)) fm_create_item(app, 1);
     return 0;
   }
-
-  /* Entry hit-test */
-  {
-    int32_t body_y = FM_AGUAS_TOPBAR_H + 14;
-    int hit = -1;
-    if (g_fm_grid_mode) {
-      int32_t gx0 = 0, cw = 0, ch = 0;
-      int cols = 0;
-      fm_grid_metrics(sw, &gx0, &cw, &ch, &cols);
-      for (int i = app->scroll_offset; i < app->entry_count; ++i) {
-        int rel = i - app->scroll_offset;
-        int col = rel % cols;
-        int row = rel / cols;
-        int32_t cx = gx0 + col * (cw + 12);
-        int32_t cy = body_y + row * (ch + 12);
-        if (x >= cx && x < cx + cw && y >= cy && y < cy + ch) {
-          hit = i;
-          break;
-        }
-      }
-    } else if (y >= body_y) {
-      int idx = app->scroll_offset + (y - body_y) / 34;
-      if (idx >= 0 && idx < app->entry_count) hit = idx;
-    }
-    if (hit >= 0) {
-      int same = (app->selected == hit);
-      app->selected = hit;
-      compositor_invalidate(app->window->id);
-      if (same) fm_open_entry(app, hit);
-    } else {
-      app->selected = -1;
-      compositor_invalidate(app->window->id);
-    }
-  }
-  return 0;
+  return -1; /* Shared press and drag handling. */
 }
 
 void file_manager_aguas_handle_hover(struct file_manager_app *app, int32_t x,
@@ -821,7 +777,7 @@ void file_manager_aguas_handle_hover(struct file_manager_app *app, int32_t x,
   }
   sw = app->window->surface.width;
   if (x < FM_SIDEBAR_W) {
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < FM_PLACES; ++i) {
       if (y >= 34 + i * 32 && y < 63 + i * 32) {
         next_zone = 1;
         next_idx = i;
@@ -837,31 +793,9 @@ void file_manager_aguas_handle_hover(struct file_manager_app *app, int32_t x,
     else if (fm_pt_in_rect(&tb.view, x, y)) { next_zone = 2; next_idx = 3; }
     else if (fm_pt_in_rect(&tb.new_file, x, y)) { next_zone = 2; next_idx = 4; }
     else if (fm_pt_in_rect(&tb.new_dir, x, y)) { next_zone = 2; next_idx = 5; }
-    else if (fm_pt_in_rect(&tb.refresh, x, y)) { next_zone = 2; next_idx = 6; }
-    else if (fm_pt_in_rect(&tb.del, x, y)) { next_zone = 2; next_idx = 7; }
   } else {
-    int32_t body_y = FM_AGUAS_TOPBAR_H + 14;
-    if (g_fm_grid_mode) {
-      int32_t gx0 = 0, cw = 0, ch = 0;
-      int cols = 0;
-      fm_grid_metrics(sw, &gx0, &cw, &ch, &cols);
-      for (int i = app->scroll_offset; i < app->entry_count; ++i) {
-        int rel = i - app->scroll_offset;
-        int32_t cx = gx0 + (rel % cols) * (cw + 12);
-        int32_t cy = body_y + (rel / cols) * (ch + 12);
-        if (x >= cx && x < cx + cw && y >= cy && y < cy + ch) {
-          next_zone = 3;
-          next_idx = i;
-          break;
-        }
-      }
-    } else if (y >= body_y) {
-      int idx = app->scroll_offset + (y - body_y) / 34;
-      if (idx >= 0 && idx < app->entry_count) {
-        next_zone = 3;
-        next_idx = idx;
-      }
-    }
+    next_idx = fm_aguas_entry_at(app, x, y);
+    if (next_idx >= 0) next_zone = 3;
   }
   if (next_zone != g_fm_hover_zone || next_idx != g_fm_hover_idx) {
     g_fm_hover_zone = next_zone;

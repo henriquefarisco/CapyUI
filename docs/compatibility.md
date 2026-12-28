@@ -16,10 +16,13 @@ and must not call CapyOS compositor internals directly.
 
 ## CapyOS reference version
 
-Package numbering transition (`0.29.0-alpha`): starting at `0.29.0-alpha`,
+Package numbering transition (`0.29.1-alpha`): starting at `0.29.0-alpha`,
 CapyUI package releases use `0.x-alpha` numbering to reflect pre-1.0 maturity
-(historical tag `v2.29.0` remains immutable). Both `capy-ui-widget` (`v2.22`)
-and `capy-ui-desktop-session` (`v1`) ABIs remain additive and
+(historical tag `v2.29.0` remains immutable). `0.29.1-alpha` adds wallpaper
+preset/custom VFS image switching (`settings_aguas.c`, `desktop_icons_context.c`,
+`file_manager_dnd.c`), tighter `Escolher imagem...` spacing, and immediate
+orphan reaping on desktop window close (`desktop_runtime.c`). Both `capy-ui-widget`
+(`v2.22`) and `capy-ui-desktop-session` (`v1`) ABIs remain additive and
 backward-compatible with `v2.29.0`.
 
 Development checkpoint 2.29.0 (Etapa 14) integrates `Tier 1 (DESKTOP_INTERACTIVE)`

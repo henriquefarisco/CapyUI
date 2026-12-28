@@ -25,6 +25,7 @@
 #include "gui/desktop_icons.h"
 #include "fs/vfs.h"
 
+struct gui_rect;
 struct di_entry {
   char     name[DESKTOP_ICONS_NAME_MAX];
   uint16_t mode;
@@ -53,12 +54,14 @@ struct di_state {
 
 extern struct di_state g_di;
 
-#define DI_CTX_OPEN     1u
-#define DI_CTX_DELETE   2u
-#define DI_CTX_RENAME   3u
-#define DI_CTX_NEW_FILE 4u
-#define DI_CTX_NEW_DIR  5u
-#define DI_CTX_REFRESH  6u
+#define DI_CTX_OPEN             1u
+#define DI_CTX_DELETE           2u
+#define DI_CTX_RENAME           3u
+#define DI_CTX_NEW_FILE         4u
+#define DI_CTX_NEW_DIR          5u
+#define DI_CTX_REFRESH          6u
+#define DI_CTX_CHANGE_WALLPAPER 7u
+#define DI_CTX_SET_WALLPAPER    8u
 
 /* Helpers shared with desktop_icons_context.c.
  * Definitions live in desktop_icons.c. */
@@ -67,6 +70,12 @@ void di_join(const char *dir, const char *name, char *out, uint32_t max);
 void di_icon_position(uint32_t idx, int32_t *out_x, int32_t *out_y);
 int  di_is_text(const char *name);
 void di_request_delete_selected(void);
+void di_open_entry(int idx);
+int di_edit_tick(void);
+int di_edit_key(uint32_t key);
+int di_edit_paint(struct gui_surface *s, const struct gui_rect *clip, int idx, int x, int y);
+int di_edit_finish(void);
+void di_edit_reset(void);
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
 int desktop_icons_render_display_list(struct gui_surface *surface);
 #endif

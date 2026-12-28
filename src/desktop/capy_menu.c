@@ -202,7 +202,10 @@ static void activate_capy_row(int idx) {
     g_aguas.power_menu_open = 0;
     g_aguas.power_menu_pinned = 0;
     g_aguas.hover_power_row = -1;
-    g_aguas.aplicativos_open = !g_aguas.aplicativos_open;
+    /* Hover may already have opened the panel before the click. */
+    g_aguas.aplicativos_open = 1;
+    g_aguas.hover_menu_row = CM_ROW_APPS;
+    g_aguas.hover_app_grid_idx = 0;
     g_aguas.aplicativos_leave_us = 0u;
     compositor_invalidate_all();
     break;
@@ -253,7 +256,7 @@ static void activate_menubar_drop_row(int menu_idx, int row) {
   if (menu_idx == 0) {
     if (row == 0) file_manager_open();
     else if (row == 1 && g_aguas.ds) desktop_open_terminal(g_aguas.ds);
-    else if (row == 2 && focused) compositor_destroy_window(focused->id);
+    else if (row == 2 && focused) desktop_close_window(g_aguas.ds, focused);
   } else if (menu_idx == 1) {
     if (row == 0) settings_open();
     else if (row == 1) {
@@ -680,12 +683,41 @@ int aguas_capy_menu_handle_key(uint32_t keycode) {
     }
     return 1;
   }
+  /* A visible grid is only a preview until a cell has focus. */
+  if (g_aguas.aplicativos_open && g_aguas.hover_app_grid_idx >= 0) {
+    int idx = g_aguas.hover_app_grid_idx;
+    g_aguas.aplicativos_leave_us = 0u;
+    g_aguas.hover_menu_row = CM_ROW_APPS;
+    if (keycode == '\n' || keycode == '\r') {
+      aguas_shell_close_overlays();
+      aguas_shell_launch_app_by_plaque((uint8_t)idx);
+      return 1;
+    }
+    if (keycode == KEY_LEFT && !(idx & 1)) {
+      g_aguas.aplicativos_open = 0;
+      idx = -1;
+    } else if (keycode == KEY_LEFT) {
+      idx--;
+    } else if (keycode == KEY_RIGHT && !(idx & 1) && idx + 1 < CAPY_PLAQUE_COUNT) {
+      idx++;
+    } else if (keycode == KEY_DOWN && idx + 2 < CAPY_PLAQUE_COUNT) {
+      idx += 2;
+    } else if (keycode == KEY_UP && idx >= 2) {
+      idx -= 2;
+    } else {
+      return 1;
+    }
+    g_aguas.hover_app_grid_idx = idx;
+    compositor_invalidate_all();
+    return 1;
+  }
   if (keycode == KEY_DOWN) {
     int cur = g_aguas.hover_menu_row < 0 ? 0 : g_aguas.hover_menu_row + 1;
     while (cur < CM_ROW_COUNT && k_capy_rows[cur].is_sep) cur++;
     if (cur >= CM_ROW_COUNT) cur = 0;
     g_aguas.hover_menu_row = cur;
     g_aguas.aplicativos_open = (cur == CM_ROW_APPS);
+    g_aguas.aplicativos_leave_us = 0u;
     if (cur != CM_ROW_SHUTDOWN) {
       g_aguas.power_menu_open = 0;
       g_aguas.power_menu_pinned = 0;
@@ -700,6 +732,7 @@ int aguas_capy_menu_handle_key(uint32_t keycode) {
     if (cur < 0) cur = CM_ROW_COUNT - 1;
     g_aguas.hover_menu_row = cur;
     g_aguas.aplicativos_open = (cur == CM_ROW_APPS);
+    g_aguas.aplicativos_leave_us = 0u;
     if (cur != CM_ROW_SHUTDOWN) {
       g_aguas.power_menu_open = 0;
       g_aguas.power_menu_pinned = 0;
@@ -709,9 +742,7 @@ int aguas_capy_menu_handle_key(uint32_t keycode) {
     return 1;
   }
   if (keycode == KEY_RIGHT && g_aguas.hover_menu_row == CM_ROW_APPS) {
-    g_aguas.aplicativos_open = 1;
-    g_aguas.hover_app_grid_idx = 0;
-    compositor_invalidate_all();
+    activate_capy_row(CM_ROW_APPS);
     return 1;
   }
   if (keycode == KEY_RIGHT && g_aguas.hover_menu_row == CM_ROW_SHUTDOWN) {
@@ -735,12 +766,6 @@ int aguas_capy_menu_handle_key(uint32_t keycode) {
     }
   }
   if ((keycode == '\n' || keycode == '\r') && g_aguas.hover_menu_row >= 0) {
-    if (g_aguas.aplicativos_open && g_aguas.hover_app_grid_idx >= 0) {
-      int idx = g_aguas.hover_app_grid_idx;
-      aguas_shell_close_overlays();
-      aguas_shell_launch_app_by_plaque((uint8_t)idx);
-      return 1;
-    }
     if (g_aguas.hover_menu_row == CM_ROW_SHUTDOWN) {
       g_aguas.aplicativos_open = 0;
       g_aguas.hover_app_grid_idx = -1;
@@ -753,5 +778,6 @@ int aguas_capy_menu_handle_key(uint32_t keycode) {
     activate_capy_row(g_aguas.hover_menu_row);
     return 1;
   }
-  return 0;
+  /* The open launcher owns keyboard input, including unused keys. */
+  return 1;
 }

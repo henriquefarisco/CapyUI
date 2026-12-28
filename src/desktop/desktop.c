@@ -18,6 +18,8 @@
 #include "memory/kmem.h"
 #include "apps/calculator.h"
 #include "apps/file_manager.h"
+#include "../file_interaction.h"
+#include "internal/desktop_icons_internal.h"
 #include "apps/text_editor.h"
 #include "apps/settings.h"
 #include "apps/task_manager.h"
@@ -736,6 +738,7 @@ void desktop_handle_input(struct desktop_session *ds, uint32_t keycode,
       return;
     }
   }
+  if (di_edit_key(ch ? (uint8_t)ch : keycode)) return;
   if (aguas_shell_handle_key(ds, keycode, ch)) {
     return;
   }
@@ -779,7 +782,8 @@ int desktop_run_frame(struct desktop_session *ds) {
   compositor_screen_size(&cw, &ch);
   if (cw >= 640u && ch >= 480u &&
       (cw != ds->screen_w || ch != ds->screen_h)) {
-    uint32_t max_w = compositor_max_windows();
+    uint32_t max_w = comp2_theme()->shell_mode == CAPY_SHELL_AGUAS
+                         ? 0u : compositor_max_windows();
     ds->framebuffer = kernel_desktop_get_fb();
     ds->screen_w = cw;
     ds->screen_h = ch;
@@ -819,6 +823,7 @@ int desktop_run_frame(struct desktop_session *ds) {
     aguas_shell_sync_settings(ds);
   }
   aguas_shell_tick(ds);
+  if (fm_edit_tick() || di_edit_tick()) work_done = 1;
 
   if (desktop_handle_mouse(ds)) work_done = 1;
   desktop_sample_dispatcher_health(ds);
@@ -864,6 +869,7 @@ int desktop_run_frame(struct desktop_session *ds) {
       work_done = 1;
     }
     if (scene_dirty) {
+      wm_fit_visible_windows(&ds->wm);
       compositor_render();
       work_done = 1;
     }

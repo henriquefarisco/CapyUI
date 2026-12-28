@@ -7,10 +7,8 @@
 #include "gui/desktop.h"
 #include <stdint.h>
 
-#define AGUAS_MENUBAR_H 32
-#define AGUAS_DOCK_H 68
-#define AGUAS_DOCK_BOTTOM_MARGIN 10
-#define AGUAS_DOCK_SAFE_BOTTOM (AGUAS_DOCK_H + AGUAS_DOCK_BOTTOM_MARGIN + 6)
+#include "../../window/window_layout.h"
+
 #define AGUAS_SEARCH_MAX_RESULTS 7
 
 enum aguas_overlay_kind {
@@ -93,7 +91,7 @@ struct aguas_shell {
   int32_t last_mouse_x;
   int32_t last_mouse_y;
 
-  char last_wallpaper[16];
+  char last_wallpaper[128];
   uint32_t last_accent;
   uint8_t last_rt;
   uint8_t last_rm;
@@ -117,6 +115,7 @@ void aguas_shell_tick(struct desktop_session *ds);
 void aguas_shell_sync_settings(struct desktop_session *ds);
 int aguas_shell_is_overlay_active(void);
 void aguas_shell_close_overlays(void);
+void desktop_close_window(struct desktop_session *ds, struct gui_window *win);
 void aguas_shell_open_overlay(enum aguas_overlay_kind kind);
 void aguas_shell_paint_overlay(struct gui_surface *surf);
 

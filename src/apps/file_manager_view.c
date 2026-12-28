@@ -19,6 +19,7 @@
 #include "apps/file_manager.h"
 #include "gui/compositor.h"
 #include "gui/font.h"
+#include "gui/compositor_v2.h"
 #include "lang/app_language.h"
 #include "util/kstring.h"
 
@@ -211,6 +212,8 @@ int fm_row_at(struct file_manager_app *app, int32_t x, int32_t y) {
   int32_t status_y = 0;
   int idx = -1;
   if (!app || !app->window) return -1;
+  if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS)
+    return fm_aguas_entry_at(app, x, y);
   if (x < 0 || y < FM_TOOLBAR_H + 4) return -1;
   row_h = fm_row_height(font_default());
   if (row_h <= 0) return -1;
@@ -315,4 +318,381 @@ void file_manager_paint(struct file_manager_app *app) {
                 app->status_text,
                 app->status_text[0] ? app->status_color : theme->text_muted);
   }
+}
+
+/* Details view. Keep filesystem reads out of painting and listdir callbacks. */
+#include "../file_activity.h"
+#include "drivers/rtc/rtc.h"
+#include "auth/session.h"
+#include "fs/vfs.h"
+#include "gui/context_menu.h"
+
+enum column { NAME, TYPE, SIZE, MODIFIED, OPENED, COL_COUNT };
+#define DEFAULT_COLUMNS ((1u << OPENED) - 1u)
+/* Byte format, independent of compiler padding. The name takes remaining space. */
+struct view_settings {
+  uint8_t version, grid, columns, order, reverse, widths[COL_COUNT];
+};
+static const struct view_settings defaults = {1, 1, DEFAULT_COLUMNS, COL_COUNT, 0,
+                                               {0, 74, 84, 94, 76}};
+static struct view_settings view;
+static unsigned resizing;
+static int anchor, initial_width;
+static const struct user_record *settings_path(char *path) {
+  const struct user_record *user = session_user(session_active());
+  const char *suffix = "/.config/files-view";
+  if (!user || user->home[0] != '/' || !user->home[1] ||
+      kstrlen(user->home) + kstrlen(suffix) >= FM_PATH_MAX) return NULL;
+  kstrcpy(path, FM_PATH_MAX, user->home);
+  kbuf_append(path, FM_PATH_MAX, suffix);
+  return user;
+}
+
+void fm_view_load(void) {
+  char path[FM_PATH_MAX];
+  view = defaults;
+  g_fm_grid_mode = view.grid;
+  if (!settings_path(path)) return;
+  struct file *f = vfs_open(path, VFS_OPEN_READ);
+  if (!f) return;
+  struct view_settings v;
+  long n = vfs_read(f, &v, sizeof(v));
+  vfs_close(f);
+  if (n != sizeof(v) || v.version != defaults.version || v.grid > 1 ||
+      !(v.columns & 1) || v.columns >= (1u << COL_COUNT) || v.reverse > 1 ||
+      v.order > COL_COUNT || (v.order < COL_COUNT && !(v.columns & (1u << v.order)))) return;
+  for (unsigned c = TYPE; c < COL_COUNT; ++c)
+    if (v.widths[c] < 52 || v.widths[c] > 240) return;
+  view = v;
+  g_fm_grid_mode = v.grid;
+}
+
+void fm_view_save(void) {
+  char path[FM_PATH_MAX];
+  const struct user_record *user = settings_path(path);
+  if (!user) return;
+  struct vfs_metadata meta = {user->uid, user->gid, 0600};
+  view.grid = g_fm_grid_mode;
+  if (!fm_path_exists(path)) (void)vfs_create(path, VFS_MODE_FILE, &meta);
+  struct file *f = vfs_open(path, VFS_OPEN_WRITE);
+  long n = f ? vfs_write(f, &view, sizeof(view)) : -1;
+  if (f) {
+    if (n == sizeof(view)) (void)vfs_fsync(f);
+    vfs_close(f);
+  }
+  if (n != sizeof(view))
+    fm_set_status(&g_fm, APP_T("Preferências não salvas", "Preferences not saved",
+                              "Preferencias no guardadas"), 0x00C54B39);
+}
+
+void fm_column_reset(void) { resizing = 0; }
+static struct observation {
+  char path[FM_PATH_MAX];
+  char time[2][6];
+} history[FM_MAX_ENTRIES];
+static unsigned next_slot;
+static struct detail {
+  uint64_t bytes;
+  char size[20];
+  const char *key;
+} details[FM_MAX_ENTRIES];
+
+void file_activity_reset(void) {
+  kmemzero(history, sizeof(history));
+  next_slot = 0;
+  view = defaults;
+}
+
+static struct observation *lookup(const char *path) {
+  for (unsigned i = 0; i < FM_MAX_ENTRIES; ++i)
+    if (history[i].path[0] && kstreq(history[i].path, path)) return &history[i];
+  return NULL;
+}
+
+void file_activity_move(const char *from, const char *to) {
+  for (unsigned i = 0; i < FM_MAX_ENTRIES; ++i) {
+    char *path = history[i].path;
+    if (!path[0] || !fm_path_inside_or_same(path, from)) continue;
+    const char *suffix = path + kstrlen(from);
+    if (!to || kstrlen(to) + kstrlen(suffix) >= FM_PATH_MAX) {
+      path[0] = 0;
+      continue;
+    }
+    char moved[FM_PATH_MAX];
+    kstrcpy(moved, sizeof(moved), to);
+    kbuf_append(moved, sizeof(moved), suffix);
+    kstrcpy(path, FM_PATH_MAX, moved);
+  }
+}
+
+static void read_size(struct file_manager_app *app, int i, const char *path) {
+  struct vfs_stat st;
+  static const char *const unit[] = {" B", " KiB", " MiB", " GiB", " TiB", " PiB", " EiB"};
+  char *out = details[i].size;
+  kstrcpy(out, sizeof(details[i].size), "-");
+  if ((app->entries[i].mode & VFS_MODE_DIR) ||
+      kstrlen(app->current_path) + kstrlen(app->entries[i].name) + 2 > FM_PATH_MAX ||
+      vfs_stat_path(path, &st)) return;
+  unsigned u = 0;
+  uint64_t n = details[i].bytes = st.size;
+  unsigned tenth = 0;
+  while (n >= 1024u) {
+    tenth = (unsigned)((n % 1024u) * 10u / 1024u);
+    n /= 1024u;
+    ++u;
+  }
+  out[0] = 0;
+  kbuf_append_u32(out, sizeof(details[i].size), (uint32_t)n);
+  if (tenth && n < 100u) {
+    kbuf_append(out, sizeof(details[i].size), APP_T(",", ".", ","));
+    kbuf_append_u32(out, sizeof(details[i].size), tenth);
+  }
+  kbuf_append(out, sizeof(details[i].size), unit[u]);
+}
+
+static int compare_text(const char *a, const char *b) {
+  for (;;) {
+    unsigned x = (unsigned char)*a++, y = (unsigned char)*b++;
+    if (x >= 'A' && x <= 'Z') x += 32;
+    if (y >= 'A' && y <= 'Z') y += 32;
+    if (x != y || !x) return (int)x - (int)y;
+  }
+}
+
+static int compare_rows(struct file_manager_app *app, int a, int b) {
+  struct fm_entry *x = &app->entries[a], *y = &app->entries[b];
+  if ((x->mode ^ y->mode) & VFS_MODE_DIR) return x->mode & VFS_MODE_DIR ? -1 : 1;
+  struct detail *l = &details[a], *r = &details[b];
+  if (!l->key != !r->key) return l->key ? -1 : 1;
+  int cmp = 0;
+  if (l->key && view.order == SIZE) cmp = (l->bytes > r->bytes) - (l->bytes < r->bytes);
+  else if (l->key) cmp = compare_text(l->key, r->key);
+  if (!cmp) cmp = compare_text(x->name, y->name);
+  return view.reverse ? -cmp : cmp;
+}
+
+static void sort_rows(struct file_manager_app *app) {
+  if (view.order >= COL_COUNT || g_fm_grid_mode || app->drag_active) return;
+  for (int i = 0; i < app->entry_count; ++i) {
+    struct detail *d = &details[i];
+    d->key = NULL;
+    if (view.order == TYPE) d->key = fm_entry_type(&app->entries[i]);
+    if (view.order == SIZE && d->size[0] != '-') d->key = "";
+    if (view.order == MODIFIED || view.order == OPENED) {
+      char path[FM_PATH_MAX];
+      fm_join_path(app->current_path, app->entries[i].name, path, sizeof(path));
+      struct observation *o = lookup(path);
+      int event = view.order == MODIFIED ? FILE_CHANGED : FILE_OPENED;
+      if (o && o->time[event][0]) d->key = o->time[event];
+    }
+    for (int j = i; j > 0 && compare_rows(app, j - 1, j) > 0; --j) {
+      struct fm_entry e = app->entries[j];
+      app->entries[j] = app->entries[j - 1];
+      app->entries[j - 1] = e;
+      struct detail tmp = details[j];
+      details[j] = details[j - 1];
+      details[j - 1] = tmp;
+      if (app->selected == j) --app->selected;
+      else if (app->selected == j - 1) ++app->selected;
+    }
+  }
+  if (app->window) fm_reveal(app);
+}
+
+void fm_read_sizes(struct file_manager_app *app) {
+  if (g_fm_grid_mode) return;
+  if (view.columns & (1u << SIZE)) {
+    for (int i = 0; i < app->entry_count; ++i) {
+      char path[FM_PATH_MAX];
+      fm_join_path(app->current_path, app->entries[i].name, path, sizeof(path));
+      read_size(app, i, path);
+    }
+  }
+  sort_rows(app);
+}
+
+void file_activity_note(const char *path, enum file_event event) {
+  if (!path || path[0] != '/' || kstrlen(path) >= FM_PATH_MAX) return;
+  struct rtc_time now;
+  if (rtc_try_read(&now)) {
+    struct observation *o = lookup(path);
+    if (!o) {
+      o = &history[next_slot++ % FM_MAX_ENTRIES];
+      kmemzero(o, sizeof(*o));
+      kstrcpy(o->path, sizeof(o->path), path);
+    }
+    char *t = o->time[event];
+    t[0] = '0' + now.hour / 10;
+    t[1] = '0' + now.hour % 10;
+    t[2] = ':';
+    t[3] = '0' + now.minute / 10;
+    t[4] = '0' + now.minute % 10;
+  }
+  if (!g_fm_open || !g_fm.window || g_fm_grid_mode) return;
+  for (int i = 0; i < g_fm.entry_count; ++i) {
+    if (!kstreq(g_fm.entries[i].name, fm_basename(path))) continue;
+    char full[FM_PATH_MAX];
+    fm_join_path(g_fm.current_path, g_fm.entries[i].name, full, sizeof(full));
+    if (kstreq(full, path)) {
+      if (event == FILE_CHANGED) read_size(&g_fm, i, path);
+      if (view.order >= SIZE && view.order < COL_COUNT) {
+        sort_rows(&g_fm);
+        compositor_invalidate(g_fm.window->id);
+      } else fm_invalidate_row(&g_fm, i);
+    }
+    break;
+  }
+}
+
+static const char *column_label(unsigned col) {
+  switch (col) {
+    case TYPE: return APP_T("Tipo", "Type", "Tipo");
+    case SIZE: return APP_T("Tamanho", "Size", "Tamaño");
+    case MODIFIED: return APP_T("Modificado", "Modified", "Modificado");
+    case OPENED: return APP_T("Aberto", "Opened", "Abierto");
+    default: return APP_T("Nome", "Name", "Nombre");
+  }
+}
+
+static unsigned detail_width(unsigned width, unsigned col) {
+  if (!(view.columns & (1u << col)) || width < 280u) return 0;
+  unsigned total = 0;
+  for (unsigned c = TYPE; c < COL_COUNT; ++c)
+    if (view.columns & (1u << c)) total += view.widths[c];
+  unsigned w = view.widths[col];
+  return total <= width - 118 ? w : w * (width - 118) / total;
+}
+
+unsigned fm_name_width(unsigned width) {
+  unsigned name = width;
+  for (unsigned c = TYPE; c < COL_COUNT; ++c) name -= detail_width(width, c);
+  return name;
+}
+
+static unsigned header_hit(struct gui_window *win, int x, int y, int *divider) {
+  *divider = 0;
+  if (g_fm_grid_mode || comp2_theme()->shell_mode != CAPY_SHELL_AGUAS ||
+      y < FM_AGUAS_TOPBAR_H || y >= FM_LIST_Y || x < FM_SIDEBAR_W + 16 ||
+      x >= (int)win->surface.width - 16) return COL_COUNT;
+  unsigned w = win->surface.width - FM_SIDEBAR_W - 32;
+  int edge = FM_SIDEBAR_W + 10 + (int)fm_name_width(w);
+  unsigned col = NAME;
+  for (unsigned c = TYPE; c < COL_COUNT; ++c) {
+    unsigned span = detail_width(w, c);
+    if (!span) continue;
+    if (x < edge - 5) break;
+    if (x <= edge + 5) { *divider = 1; return c; }
+    edge += (int)span;
+    col = c;
+  }
+  return col;
+}
+
+enum comp_cursor_kind fm_cursor(struct gui_window *win, int32_t x, int32_t y) {
+  int divider;
+  unsigned c = header_hit(win, x, y, &divider);
+  if (resizing || divider) return COMP_CURSOR_RESIZE_H;
+  return c < COL_COUNT ? COMP_CURSOR_HAND : COMP_CURSOR_ARROW;
+}
+
+int fm_column_mouse(struct gui_window *win, int x, int y, int down) {
+  if (resizing) {
+    int w = initial_width + anchor - x;
+    view.widths[resizing] = w < 52 ? 52 : w > 240 ? 240 : w;
+    if (!down) {
+      resizing = 0;
+      fm_view_save();
+    }
+    compositor_invalidate(win->id);
+    return 1;
+  }
+  if (!down || g_fm.mouse_left_down || g_fm.drag_active) return 0;
+  int divider;
+  unsigned c = header_hit(win, x, y, &divider);
+  if (c == COL_COUNT) return 0;
+  if (!fm_finish_edit(&g_fm)) return 1;
+  if (divider) {
+    resizing = c;
+    initial_width = view.widths[c];
+    anchor = x;
+  } else {
+    g_fm.mouse_left_down = 1;
+    view.reverse = view.order == c && !view.reverse;
+    view.order = c;
+    sort_rows(&g_fm);
+    fm_view_save();
+  }
+  compositor_invalidate(win->id);
+  return 1;
+}
+
+static void arrow(struct gui_surface *s, unsigned c, int x, int y) {
+  if (c != view.order) return;
+  int dy = view.reverse ? 4 : -4;
+  for (int i = 0; i < 2; ++i) {
+    comp2_draw_line_aa(s, NULL, x - 4, y + i, x, y + dy + i, comp2_theme()->accent, 255);
+    comp2_draw_line_aa(s, NULL, x + 4, y + i, x, y + dy + i, comp2_theme()->accent, 255);
+  }
+}
+
+void fm_draw_details(struct file_manager_app *app, struct gui_rect r,
+                     int i, const char *type) {
+  struct gui_surface *s = &app->window->surface;
+  const struct gui_theme_v2 *t = comp2_theme();
+  const char *values[COL_COUNT] = {0, type, NULL, "-", "-"};
+  if (i < 0) {
+    struct gui_rect line = {r.x, r.y + (int)r.height - 3, r.width, 1};
+    comp2_fill_rect_alpha(s, NULL, &line, t->border_subtle, 165);
+    arrow(s, NAME, r.x + (int)fm_name_width(r.width) - 20, r.y + 13);
+    comp2_draw_text(s, NULL, r.x + 10, r.y + 6, CAPY_FONT_CAPTION,
+                    column_label(NAME), t->text_primary, 255);
+  } else {
+    char path[FM_PATH_MAX];
+    fm_join_path(app->current_path, app->entries[i].name, path, sizeof(path));
+    struct observation *o = lookup(path);
+    values[SIZE] = details[i].size;
+    if (o && o->time[FILE_CHANGED][0]) values[MODIFIED] = o->time[FILE_CHANGED];
+    if (o && o->time[FILE_OPENED][0]) values[OPENED] = o->time[FILE_OPENED];
+  }
+  int x = r.x + (int)fm_name_width(r.width);
+  for (unsigned c = TYPE; c < COL_COUNT; ++c) {
+    unsigned w = detail_width(r.width, c);
+    if (!w) continue;
+    if (i < 0) {
+      struct gui_rect sep = {x - 6, r.y + 6, 1, 15};
+      comp2_fill_rect_alpha(s, NULL, &sep, resizing == c ? t->accent : t->text_secondary, 155);
+      arrow(s, c, x + (int)w - 16, r.y + 13);
+    }
+    comp2_draw_text_ellipsized(s, NULL, x, r.y + (i < 0 ? 6 : 8), w > 25 && i < 0 && c == view.order ? w - 24 : w - 10,
+                               CAPY_FONT_CAPTION, i < 0 ? column_label(c) : values[c],
+                               i < 0 ? t->text_primary : t->text_secondary, 255);
+    x += (int)w;
+  }
+}
+
+static void toggle_column(uint16_t id, void *ctx) {
+  if (id < TYPE || id >= COL_COUNT || ctx != &g_fm || !g_fm_open || !g_fm.window) return;
+  view.columns ^= 1u << id;
+  if (view.order == id) view.order = NAME;
+  fm_view_save();
+  fm_read_sizes(&g_fm);
+  compositor_invalidate(g_fm.window->id);
+}
+
+int fm_column_menu(struct file_manager_app *app, int x, int y) {
+  if (g_fm_grid_mode || comp2_theme()->shell_mode != CAPY_SHELL_AGUAS ||
+      x < FM_SIDEBAR_W || y < FM_AGUAS_TOPBAR_H || y >= FM_LIST_Y) return 0;
+  struct context_menu_item items[COL_COUNT] = {0};
+  for (unsigned c = 0; c < COL_COUNT; ++c) {
+    items[c].action_id = (uint16_t)c;
+    items[c].enabled = c != NAME;
+    kstrcpy(items[c].label, CONTEXT_MENU_LABEL_MAX, view.columns & (1u << c) ? "[x] " : "[ ] ");
+    kbuf_append(items[c].label, CONTEXT_MENU_LABEL_MAX, c == OPENED ?
+                APP_T("Última abertura", "Last opened", "Última apertura") :
+                c == MODIFIED ? APP_T("Última modificação", "Last modified", "Última modificación") :
+                column_label(c));
+  }
+  context_menu_show(items, COL_COUNT, app->window->frame.x + x,
+                    app->window->frame.y + y, toggle_column, app);
+  return 1;
 }

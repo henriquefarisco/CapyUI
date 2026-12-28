@@ -8,6 +8,7 @@
 #include "apps/task_manager.h"
 #include "apps/text_editor.h"
 #include "arch/x86_64/timebase.h"
+#include "../file_interaction.h"
 #include "core/version.h"
 #include "drivers/acpi/acpi_power_devices.h"
 #include "drivers/input/keyboard_layout.h"
@@ -279,6 +280,10 @@ void aguas_shell_open_overlay(enum aguas_overlay_kind kind) {
 }
 
 static uint8_t wallpaper_id_from_name(const char *name, const char *theme) {
+  if (name && name[0] == '/') {
+    if (comp2_wallpaper_set_custom_file(name) == 0) return CAPY_WALLPAPER_CUSTOM;
+    return CAPY_WALLPAPER_IGARAPE;
+  }
   if (name && kstreq(name, "vazante")) return CAPY_WALLPAPER_VAZANTE;
   if (name && kstreq(name, "buriti")) return CAPY_WALLPAPER_BURITI;
   if (name && kstreq(name, "igarape")) return CAPY_WALLPAPER_IGARAPE;
@@ -521,6 +526,7 @@ void aguas_shell_paint_overlay(struct gui_surface *surf) {
   } else if (g_aguas.overlay == AGUAS_OV_ABOUT) {
     paint_about_modal(surf);
   }
+  if (g_aguas.overlay == AGUAS_OV_NONE) file_drag_paint(surf, clip);
 }
 
 int aguas_shell_handle_mouse_move(struct desktop_session *ds, int32_t x,
@@ -643,6 +649,26 @@ int aguas_shell_handle_scroll(struct desktop_session *ds, int32_t x, int32_t y,
   return aguas_shell_is_overlay_active();
 }
 
+void desktop_close_window(struct desktop_session *ds, struct gui_window *win) {
+  uint32_t id = win->id;
+  int restore_focus = win->focused && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS;
+  if (ds) taskbar_remove_window(&ds->taskbar, id);
+  compositor_destroy_window(id);
+
+  /* Respect focus assigned by an app's close callback. */
+  if (!restore_focus || compositor_focused_window()) return;
+  struct gui_window *top = NULL;
+  for (uint32_t i = 0; i < compositor_max_windows(); ++i) {
+    struct gui_window *w = compositor_window_at_index(i);
+    if (!w || !w->id || !w->decorated || !w->visible || w->minimized) continue;
+    if (!top || w->z_order > top->z_order) top = w;
+  }
+  if (top) {
+    compositor_focus_window(top->id);
+    if (ds) taskbar_set_focused(&ds->taskbar, top->id);
+  }
+}
+
 int aguas_shell_handle_key(struct desktop_session *ds, uint32_t keycode,
                            char ch) {
   if (!ds || comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) return 0;
@@ -671,6 +697,7 @@ int aguas_shell_handle_key(struct desktop_session *ds, uint32_t keycode,
   if (keycode == KEY_ALT_TAB) {
     if (inline_prompt_is_open()) return 1;
     if (context_menu_is_open()) context_menu_close();
+    if (g_aguas.overlay == AGUAS_OV_CAPY_MENU) aguas_shell_close_overlays();
     {
       uint32_t max_w = compositor_max_windows();
       struct gui_window *focused = compositor_focused_window();
@@ -716,8 +743,7 @@ int aguas_shell_handle_key(struct desktop_session *ds, uint32_t keycode,
     {
       struct gui_window *focused = compositor_focused_window();
       if (focused && focused->decorated) {
-        if (ds) taskbar_remove_window(&ds->taskbar, focused->id);
-        compositor_destroy_window(focused->id);
+        desktop_close_window(ds, focused);
         compositor_invalidate_all();
       }
     }

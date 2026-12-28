@@ -23,6 +23,10 @@
 #include "gui/font.h"
 #include "gui/context_menu.h"
 #include "gui/inline_prompt.h"
+#include "../file_interaction.h"
+#include "../file_activity.h"
+#include "apps/media_player.h"
+#include "../apps/media_path.h"
 #include "apps/text_editor.h"
 #include "apps/file_manager.h"
 #include "fs/vfs.h"
@@ -105,6 +109,7 @@ static int di_iter_cb(const char *name, uint16_t mode, void *ctx) {
 }
 
 static void di_load(void) {
+  di_edit_reset();
   g_di.count = 0;
   g_di.selected = -1;
   if (g_di.path[0]) {
@@ -361,6 +366,7 @@ int di_is_text(const char *name) {
 /* === Public API ========================================================= */
 
 void desktop_icons_init(const char *path, uint32_t taskbar_height) {
+  file_activity_reset();
   /* Por enquanto so guardamos o path desejado; carregamos quando
    * a primeira paint chega (compositor ja inicializado). */
   g_di.count = 0;
@@ -504,12 +510,14 @@ int desktop_icons_hit_test(int32_t sx, int32_t sy) {
 }
 
 
-static void di_open_entry(int idx) {
+void di_open_entry(int idx) {
   char path[256];
   if (idx < 0 || idx >= (int)g_di.count) return;
   di_join(g_di.path, g_di.entries[idx].name, path, sizeof(path));
   if (g_di.entries[idx].mode & VFS_MODE_DIR) {
     file_manager_open_at(path);
+  } else if (media_path_is_audio(path)) {
+    (void)media_player_open_path(path);
   } else if (di_is_text(g_di.entries[idx].name)) {
     text_editor_open(path);
   }
@@ -524,10 +532,14 @@ static int di_move_entry_to_dir(int src_idx, int dst_idx) {
       dst_idx < 0 || dst_idx >= (int)g_di.count || src_idx == dst_idx)
     return 0;
   if (!(g_di.entries[dst_idx].mode & VFS_MODE_DIR)) return 0;
+  if (di_strlen(g_di.path) + di_strlen(g_di.entries[dst_idx].name) +
+      di_strlen(g_di.entries[src_idx].name) + 3 > sizeof(dst)) return 0;
   di_join(g_di.path, g_di.entries[src_idx].name, src, sizeof(src));
   di_join(g_di.path, g_di.entries[dst_idx].name, dst_dir, sizeof(dst_dir));
   di_join(dst_dir, g_di.entries[src_idx].name, dst, sizeof(dst));
+  if (fm_path_exists(dst)) return 0;
   rc = vfs_rename(src, dst);
+  if (!rc) file_activity_move(src, dst);
   g_di.selected = -1;
   g_di.drag_over = -1;
   if (rc == 0) desktop_icons_refresh();
@@ -545,12 +557,14 @@ static int di_move_path_to_dir(const char *src_path, const char *dst_dir) {
     compositor_invalidate_all();
     return 1;
   }
+  if (di_strlen(dst_dir) + di_strlen(name) + 2 > sizeof(dst)) return 0;
   di_join(dst_dir, name, dst, sizeof(dst));
-  if (di_streq(src_path, dst)) {
+  if (di_streq(src_path, dst) || fm_path_exists(dst)) {
     compositor_invalidate_all();
     return 1;
   }
   rc = vfs_rename(src_path, dst);
+  if (!rc) file_activity_move(src_path, dst);
   if (rc == 0) desktop_icons_refresh();
   else compositor_invalidate_all();
   return 1;
@@ -567,7 +581,7 @@ static void di_delete_confirm_submit(const char *text, void *ctx) {
   }
   if (g_di_delete_mode & VFS_MODE_DIR) rc = vfs_rmdir_recursive(g_di_delete_path);
   else rc = vfs_unlink(g_di_delete_path);
-  (void)rc;
+  if (!rc) file_activity_move(g_di_delete_path, NULL);
   g_di_delete_path[0] = '\0';
   g_di_delete_mode = 0;
   g_di.selected = -1;
@@ -582,7 +596,7 @@ void di_request_delete_selected(void) {
           sizeof(g_di_delete_path));
   g_di_delete_mode = g_di.entries[g_di.selected].mode;
   if (!(g_di_delete_mode & VFS_MODE_DIR)) {
-    (void)vfs_unlink(g_di_delete_path);
+    if (!vfs_unlink(g_di_delete_path)) file_activity_move(g_di_delete_path, NULL);
     g_di_delete_path[0] = '\0';
     g_di_delete_mode = 0;
     g_di.selected = -1;
@@ -648,7 +662,7 @@ void desktop_icons_handle_drag_move(int32_t sx, int32_t sy, uint8_t buttons) {
     g_di.drag_moved = 1;
   }
   hit = desktop_icons_hit_test(sx, sy);
-  if (hit >= 0 && hit != g_di.drag_source &&
+  if (!compositor_window_at(sx, sy) && hit >= 0 && hit != g_di.drag_source &&
       (g_di.entries[hit].mode & VFS_MODE_DIR)) {
     next_over = hit;
   }
@@ -660,6 +674,10 @@ void desktop_icons_handle_drag_move(int32_t sx, int32_t sy, uint8_t buttons) {
     }
   } else {
     file_manager_clear_external_drop();
+  }
+  if (g_di.drag_moved && g_di.drag_source >= 0 && g_di.drag_source < (int)g_di.count) {
+    const struct di_entry *src = &g_di.entries[g_di.drag_source];
+    file_drag_update(sx, sy, src->name, src->mode & VFS_MODE_DIR, next_over >= 0);
   }
   if (next_over != g_di.drag_over) {
     int old_over = g_di.drag_over;
@@ -676,6 +694,7 @@ int desktop_icons_handle_mouse_up(int32_t sx, int32_t sy) {
   char src_path[256];
   src_path[0] = '\0';
   if (!g_di.drag_active) return 0;
+  file_drag_end();
   src = g_di.drag_source;
   dst = g_di.drag_over;
   open_on_release = g_di.drag_open_on_release;
@@ -691,7 +710,8 @@ int desktop_icons_handle_mouse_up(int32_t sx, int32_t sy) {
   g_di.drag_start_x = 0;
   g_di.drag_start_y = 0;
   file_manager_clear_external_drop();
-  if (dst >= 0 && di_move_entry_to_dir(src, dst)) return 1;
+  if (moved && dst >= 0 && dst == desktop_icons_hit_test(sx, sy) &&
+      !compositor_window_at(sx, sy) && di_move_entry_to_dir(src, dst)) return 1;
   if (moved && src_path[0] && file_manager_drop_path_at(sx, sy, src_path)) {
     desktop_icons_refresh();
     return 1;
@@ -726,7 +746,7 @@ int desktop_icons_preview_external_drop(int32_t sx, int32_t sy) {
 int desktop_icons_drop_path_at(int32_t sx, int32_t sy, const char *src_path) {
   int hit = -1;
   char dst_dir[256];
-  if (!src_path || !src_path[0]) return 0;
+  if (!g_di.path[0] || !src_path || !src_path[0]) return 0;
   if (compositor_window_at(sx, sy)) {
     desktop_icons_clear_external_drop();
     return 0;
