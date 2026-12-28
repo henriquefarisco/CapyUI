@@ -6,7 +6,7 @@
 #include "gui/compositor_assets_ids.h"
 #include "gui/compositor_v2.h"
 #include "gui/font.h"
-#include "gui/inline_prompt.h"
+#include "internal/file_manager_internal.h"
 #include "lang/app_language.h"
 #include "lang/localization.h"
 #include "util/kstring.h"
@@ -20,7 +20,7 @@ struct media_player_state {
     char queue[MEDIA_PLAYER_QUEUE_MAX][MEDIA_PLAYER_PATH_MAX];
     size_t count;
     int selected;
-    int playing_index;
+    int playing_index, paused;
     int auto_advance;
     int requested_index;
     uint32_t request;
@@ -179,7 +179,7 @@ static int mp_paint_aguas(struct gui_window *win) {
 
     if (audio_service_get_status(&audio) == 0) {
         uint32_t sr = audio.sample_rate ? audio.sample_rate : 48000u;
-        playing = (audio.playing && audio.active_app_id == MEDIA_PLAYER_APP_ID &&
+        playing = (!g_media.paused && audio.playing && audio.active_app_id == MEDIA_PLAYER_APP_ID &&
                    audio.playback_id == g_media.playback_id) ? 1 : 0;
         vol_pct = (uint32_t)((audio.global_volume + 5u) / 10u);
         if (vol_pct > 100u) vol_pct = 100u;
@@ -308,7 +308,7 @@ static int mp_paint_aguas(struct gui_window *win) {
             uint32_t fg = sel ? (t2->dark_mode ? 0x00ECFFF9u : 0x000D2E2Cu) : t2->text_primary;
             if (ry + 36 > (int32_t)sh - 18) break;
             comp2_fill_rounded_rect(s, NULL, &rr, 10u, bg, 248u);
-            if (sel || hov) comp2_stroke_rounded_rect(s, NULL, &rr, 10u, 1u, sel ? acc : p_rim, 200u);
+            if (sel || hov) comp2_stroke_rounded_rect(s, NULL, &rr, 10u, 1u, sel ? acc : p_rim, sel ? 72u : 110u);
             comp2_draw_icon(s, NULL, rr.x + 10, rr.y + 8, 16u, CAPY_ICON_MUSIC, sel ? fg : t2->text_secondary, 255u);
             comp2_draw_text_ellipsized(s, NULL, rr.x + 32, rr.y + 7, rr.width - (sel ? 58u : 42u),
                                        CAPY_FONT_BODY, mp_basename(g_media.queue[i]), fg, 255u);
@@ -414,6 +414,7 @@ static void mp_cancel_request(void) {
 
 static void mp_stop_owned(void) {
     struct audio_service_status audio;
+    g_media.paused = 0;
     mp_cancel_request();
     g_media.auto_advance = 0;
     g_media.level_left = g_media.level_right = 0;
@@ -452,7 +453,10 @@ void media_player_poll(void) {
             g_media.request = 0;
             if (result > 0) {
                 g_media.playback_id = playback_id;
+                g_media.paused = 0;
                 g_media.playing_index = g_media.requested_index;
+                if ((size_t)g_media.playing_index < g_media.count)
+                    file_activity_note(g_media.queue[g_media.playing_index], FILE_OPENED);
                 g_media.auto_advance = 1;
                 if ((size_t)(g_media.playing_index + 1) < g_media.count)
                     audio_service_expect_next(playback_id);
@@ -517,20 +521,6 @@ void media_player_poll(void) {
     }
 }
 
-static void mp_prompt_submit(const char *text, void *ctx) {
-    (void)ctx;
-    if (media_player_enqueue(text) == 0)
-        mp_set_status(mp_t("Arquivo adicionado", "File added", "Archivo agregado"));
-    else
-        mp_set_status(mp_t("Caminho ou lista invalida", "Invalid path or full queue",
-                           "Ruta invalida o lista llena"));
-}
-
-static void mp_prompt_add(struct gui_window *win) {
-    inline_prompt_show(mp_t("Caminho WAV/OGG:", "WAV/OGG path:", "Ruta WAV/OGG:"),
-                       "", win->frame.x + 20, win->frame.y + 150, mp_prompt_submit, 0);
-}
-
 static void mp_start_tone(void) {
     struct audio_service_status audio;
     mp_cancel_request();
@@ -544,6 +534,24 @@ static void mp_start_tone(void) {
     }
 }
 
+static void mp_toggle(void) {
+    if (g_media.request) return;
+    if (!g_media.auto_advance) {
+        (void)mp_play_selected();
+        return;
+    }
+    if (audio_service_set_paused(MEDIA_PLAYER_APP_ID, g_media.playback_id,
+                                 !g_media.paused) == 0) {
+        g_media.paused = !g_media.paused;
+        mp_set_status(g_media.paused ? mp_t("Pausado", "Paused", "En pausa")
+                                     : mp_t("Reproduzindo", "Playing", "Reproduciendo"));
+    }
+}
+
+static void mp_key(struct gui_window *win, uint32_t key, uint8_t mods) {
+    if (win == g_media.window && key == ' ' && !mods) mp_toggle();
+}
+
 static void mp_mouse(struct gui_window *win, int32_t x, int32_t y, uint8_t buttons) {
     if (!win || !(buttons & 1u)) return;
     if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS && win->surface.width >= 360u) {
@@ -555,7 +563,7 @@ static void mp_mouse(struct gui_window *win, int32_t x, int32_t y, uint8_t butto
         if (x >= g.qpanel.x) {
             if (g_media.active_tab == 2 && y >= g.list_y) {
                 int a = (y - g.list_y) / 40;
-                if (a == 0) mp_prompt_add(win);
+                if (a == 0) fm_pick_audio(win);
                 else if (a == 1) mp_start_tone();
             } else if (y >= g.list_y) {
                 int idx = (y - g.list_y) / 38;
@@ -576,11 +584,7 @@ static void mp_mouse(struct gui_window *win, int32_t x, int32_t y, uint8_t butto
             else if (g_media.repeat && g_media.count > 0u) g_media.selected = (int)g_media.count - 1;
             (void)mp_play_selected();
         } else if (mp_pt_in(&g.play, x, y)) {
-            struct audio_service_status audio;
-            if (audio_service_get_status(&audio) == 0 && audio.playing &&
-                audio.active_app_id == MEDIA_PLAYER_APP_ID) {
-                mp_stop_owned(); mp_set_status("Pausado");
-            } else (void)mp_play_selected();
+            mp_toggle();
         } else if (mp_pt_in(&g.next, x, y) && g_media.count > 0u) {
             if (g_media.shuffle && g_media.count > 1u) g_media.selected = (g_media.selected + 2) % (int)g_media.count;
             else if ((size_t)(g_media.selected + 1) < g_media.count) g_media.selected++;
@@ -597,14 +601,14 @@ static void mp_mouse(struct gui_window *win, int32_t x, int32_t y, uint8_t butto
             if (rel > (int32_t)g.vol_track.width) rel = (int32_t)g.vol_track.width;
             g_media.volume = (uint16_t)(((uint32_t)rel * 1000u) / (g.vol_track.width ? g.vol_track.width : 1u));
             (void)audio_service_set_global_volume(g_media.volume);
-        } else if (mp_pt_in(&g.add_btn, x, y)) mp_prompt_add(win);
+        } else if (mp_pt_in(&g.add_btn, x, y)) fm_pick_audio(win);
         compositor_invalidate(win->id);
         return;
     }
     if (y >= 35 && y < 35 + (int32_t)g_media.count * 26) {
         g_media.selected = (y - 35) / 26;
     } else if (y >= 262 && y < 290) {
-        if (x >= 10 && x < 102) mp_prompt_add(win);
+        if (x >= 10 && x < 102) fm_pick_audio(win);
         else if (x >= 108 && x < 180) (void)mp_play_selected();
         else if (x >= 186 && x < 258) { mp_stop_owned(); g_media.progress = 0; mp_set_status(mp_t("Parado", "Stopped", "Detenido")); }
         else if (x >= 264 && x < 330) {
@@ -654,7 +658,7 @@ static void mp_hover(struct gui_window *win, int32_t x, int32_t y) {
 }
 
 static void mp_close(struct gui_window *win) {
-    (void)win;
+    fm_picker_detach(win);
     mp_stop_owned();
     g_media.progress = 0;
     g_media.window = 0;
@@ -693,6 +697,7 @@ void media_player_open(void) {
                                                         : CAPY_GLASS_NONE;
     g_media.window->user_data = &g_media;
     g_media.window->on_paint = mp_paint;
+    g_media.window->on_key = mp_key;
     g_media.window->on_mouse = mp_mouse;
     g_media.window->on_hover = mp_hover;
     g_media.window->on_close = mp_close;

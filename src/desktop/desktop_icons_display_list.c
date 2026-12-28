@@ -530,7 +530,7 @@ static void desktop_icons_paint_aguas(struct gui_surface *s,
       uint32_t bg = drop ? t2->accent : (t2->dark_mode ? 0x001D4648u : 0x00DDF5EEu);
       uint32_t rim = drop ? 0x00FFFFFFu : t2->accent;
       comp2_fill_rounded_rect(s, clip, &card, 12u, bg, drop ? 150u : 138u);
-      comp2_stroke_rounded_rect(s, clip, &card, 12u, 1u, rim, 210u);
+      comp2_stroke_rounded_rect(s, clip, &card, 12u, 1u, rim, drop ? 210u : 68u);
     }
 
     {
@@ -543,6 +543,7 @@ static void desktop_icons_paint_aguas(struct gui_surface *s,
       }
     }
 
+    if (di_edit_paint(s, clip, (int)i, x, y)) continue;
     di_aguas_split_utf8(g_di.entries[i].name, text_max_w - 6u,
                         line1, sizeof(line1), line2, sizeof(line2));
     {

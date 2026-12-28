@@ -133,7 +133,7 @@ static void chat_button_rect(struct gui_window *win, int idx, int32_t *bx, int32
     int32_t w = (int32_t)win->frame.width;
     if (chat_is_aguas()) {
         int32_t inner = w - 34, seg = inner / 3;
-        *by = 69; *bh = 30;
+        *by = 39; *bh = 30;
         *bw = (idx == 2) ? (inner - seg * 2) : seg;
         *bx = 17 + idx * seg;
         return;
@@ -214,18 +214,14 @@ static void chat_paint_aguas(struct gui_window *win, struct capyai_chat_app *app
     int on[3] = {app->allow_write, app->allow_delete, app->allow_system};
     lh = lh < 17u ? 18u : (lh + 2u);
 
-    /* 1. Dark-emerald glass canvas (#0A222E) + Header (#186256 -> #0E3538) */
-    struct gui_rect full = {0, 0, (uint32_t)w, (uint32_t)h}, hdr = {0, 0, (uint32_t)w, 58u}, hsep = {0, 57, (uint32_t)w, 1u};
+    /* The standard title bar owns the app icon and name. */
+    struct gui_rect full = {0, 0, (uint32_t)w, (uint32_t)h};
     comp2_fill_rect_alpha(s, NULL, &full, 0x000A222Eu, 255u);
-    comp2_fill_rounded_rect_vgrad(s, NULL, &hdr, 0u, 0x00186256u, 0x000E3538u, 255u);
-    comp2_fill_rect_alpha(s, NULL, &hsep, 0x00244E57u, 220u);
-    comp2_draw_icon(s, NULL, 14, 11, 36u, CAPY_ICON_CAPYBARA, 0x00D8FBF0u, 255u);
-    comp2_draw_text(s, NULL, 58, 10, CAPY_FONT_HEADING, "CapyAI", 0x00F4FCFAu, 255u);
-    comp2_draw_text(s, NULL, 58, 33, CAPY_FONT_CAPTION, "Assistente do sistema", 0x00A4D5CAu, 255u);
+    comp2_draw_text(s, NULL, 16, 12, CAPY_FONT_CAPTION, "Assistente do sistema", 0x00A4D5CAu, 255u);
     if (app->pending) {
         const char *st = "Processando...";
         uint32_t pw = comp2_measure_text(CAPY_FONT_CAPTION, st) + 26u;
-        struct gui_rect pill = {w - 14 - (int32_t)pw, 18, pw, 22u};
+        struct gui_rect pill = {w - 14 - (int32_t)pw, 8, pw, 22u};
         comp2_fill_rounded_rect(s, NULL, &pill, 11u, 0x00134942u, 255u);
         comp2_stroke_rounded_rect(s, NULL, &pill, 11u, 1u, 0x0029C884u, 200u);
         comp2_draw_circle_aa(s, NULL, pill.x + 10, pill.y + 11, 3, 0x003AF59Eu, 255u);
@@ -233,7 +229,7 @@ static void chat_paint_aguas(struct gui_window *win, struct capyai_chat_app *app
     }
 
     /* 2. Segmented dark-glass permission pill bar (#152E38, r=13) */
-    struct gui_rect bar = {14, 66, w > 28 ? (uint32_t)(w - 28) : 60u, 36u};
+    struct gui_rect bar = {14, 36, w > 28 ? (uint32_t)(w - 28) : 60u, 36u};
     comp2_fill_rounded_rect(s, NULL, &bar, 13u, 0x00152E38u, 255u);
     comp2_draw_glass_rim(s, NULL, &bar, 13u, 0x00335C6Au, 195u, 45u);
     for (int i = 0; i < 3; ++i) {
@@ -260,7 +256,7 @@ static void chat_paint_aguas(struct gui_window *win, struct capyai_chat_app *app
     }
 
     /* 3. Frosted chat bubbles (merges initial 2 welcome lines like image6.png) */
-    int32_t top_y = 112, bot_y = app->awaiting_plan_confirm ? (h - CHAT_INPUT_H - CHAT_BTN_H - 12) : (h - 62);
+    int32_t top_y = 82, bot_y = app->awaiting_plan_confirm ? (h - CHAT_INPUT_H - CHAT_BTN_H - 12) : (h - 62);
     if (bot_y < top_y + 24) bot_y = top_y + 24;
     struct gui_rect clip = {0, top_y, (uint32_t)w, (uint32_t)(bot_y - top_y)};
     int merge_w = (app->msg_count >= 2 && app->msgs[0].role == CAPYAI_CHAT_ROLE_SYSTEM &&

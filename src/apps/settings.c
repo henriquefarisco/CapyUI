@@ -310,6 +310,14 @@ void settings_open(void) {
   g_settings_open = 1;
 }
 
+void settings_open_appearance(void) {
+  settings_open();
+  if (g_settings_open && g_settings.window) {
+    settings_switch_tab(&g_settings, SETTINGS_TAB_DISPLAY);
+    compositor_invalidate(g_settings.window->id);
+  }
+}
+
 void settings_switch_tab(struct settings_app *app, enum settings_tab tab) {
   if (!app || tab >= SETTINGS_TAB_COUNT) return;
   const struct gui_theme_palette *theme = compositor_theme();

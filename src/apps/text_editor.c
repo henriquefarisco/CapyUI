@@ -1,5 +1,6 @@
 #include "apps/text_editor.h"
-#include "apps/file_manager.h"
+#include "internal/file_manager_internal.h"
+#include "../file_activity.h"
 #include "internal/text_editor_save_dialog.h"
 #include "gui/compositor.h"
 #include "gui/compositor_assets_ids.h"
@@ -116,6 +117,7 @@ static void ed_load_vfs(struct text_editor_app *app, const char *path) {
   char buf[4096];
   long rd = vfs_read(f, buf, sizeof(buf) - 1);
   vfs_close(f);
+  if (rd >= 0) file_activity_note(path, FILE_OPENED);
   if (rd > 0) { buf[rd] = '\0'; ed_parse_text(app, buf, (size_t)rd); }
 }
 
@@ -229,6 +231,7 @@ static int ed_menu_items(int m, const struct ed_drop_entry **out) {
 
 static void ed_on_saved(struct text_editor_app *app, const char *saved_path) {
   if (!app || !saved_path) return;
+  file_activity_note(saved_path, FILE_CHANGED);
   kstrcpy(app->path, EDITOR_PATH_MAX, saved_path);
   app->modified = 0;
   if (app == &g_editor && g_active_tab >= 0 && g_active_tab < g_tab_count) {
@@ -238,11 +241,20 @@ static void ed_on_saved(struct text_editor_app *app, const char *saved_path) {
   ed_notice("Salvo");
 }
 
+static int ed_pick_accept(const char *path) {
+  if (g_tab_count >= EDITOR_MAX_TABS) return -1;
+  text_editor_open(path);
+  return 0;
+}
+static void ed_pick_file(struct text_editor_app *app) {
+  if (comp2_theme()->shell_mode != CAPY_SHELL_AGUAS) { file_manager_open(); return; }
+  fm_picker_start(app->window, FM_OPEN, fm_initial_path(), NULL, ed_pick_accept);
+}
 static void ed_run_action(struct text_editor_app *app, uint16_t act) {
   g_open_menu = -1;
-  if (!app) return;
+  if (!app || fm_picker_focus(app->window)) return;
   if (act == 101) ed_tab_new(app, NULL);
-  else if (act == 102) file_manager_open();
+  else if (act == 102) ed_pick_file(app);
   else if (act == 103) text_editor_save(app);
   else if (act == 104) ed_tab_close(app, g_active_tab);
   else if (act == 105) ed_save_dialog_open(app, ed_on_saved);
@@ -288,7 +300,7 @@ static void ed_tab_layout(uint32_t sw, int idx, struct gui_rect *tr, struct gui_
   int count = g_tab_count > 0 ? g_tab_count : 1;
   int32_t avail = (int32_t)sw - 252, tw = 156;
   if (avail < 96) avail = 96;
-  if (count * (tw + 6) > avail) { tw = (avail / count) - 6; if (tw < 88) tw = 88; }
+  if (count * (tw + 6) > avail) { tw = (avail / count) - 6; if (tw < 48) tw = 48; }
   int32_t tx = 206 + idx * (tw + 6);
   if (tr) {
     tr->x = tx; tr->y = (idx == g_active_tab) ? 37 : 39;
@@ -344,6 +356,7 @@ static int ed_hit_aguas(uint32_t sw, int32_t lx, int32_t ly, int *out_idx) {
 }
 
 static void text_editor_cleanup(void) {
+  if (g_editor.window) fm_picker_detach(g_editor.window);
   ed_save_dialog_close();
   g_editor.window = NULL;
   g_editor_open = g_select_all = g_tab_count = g_active_tab = 0;
@@ -363,11 +376,12 @@ static void text_editor_window_resize(struct gui_window *win, uint32_t w, uint32
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
   app_display_list_bridge_reset(&g_editor_dl_bridge);
 #endif
+  ed_ensure_visible(win->user_data);
   text_editor_paint((struct text_editor_app *)win->user_data);
 }
 
 static void text_editor_window_key(struct gui_window *win, uint32_t keycode, uint8_t mods) {
-  if (!win || !win->user_data) return;
+  if (!win || !win->user_data || fm_picker_focus(win)) return;
   struct text_editor_app *app = (struct text_editor_app *)win->user_data;
   if (ed_save_dialog_is_open()) {
     (void)ed_save_dialog_handle_key(app, keycode, (keycode < 0x100u) ? (char)keycode : 0);
@@ -376,7 +390,7 @@ static void text_editor_window_key(struct gui_window *win, uint32_t keycode, uin
   if (keycode == 27u) { g_open_menu = -1; g_select_all = 0; return; }
   if (keycode == 0x13u || ((mods & 1) && (keycode == 's' || keycode == 'S'))) { text_editor_save(app); return; }
   if (keycode == 0x0Eu || ((mods & 1) && (keycode == 'n' || keycode == 'N'))) { ed_tab_new(app, NULL); return; }
-  if (keycode == 0x0Fu || ((mods & 1) && (keycode == 'o' || keycode == 'O'))) { file_manager_open(); return; }
+  if (keycode == 0x0Fu || ((mods & 1) && (keycode == 'o' || keycode == 'O'))) { ed_pick_file(app); return; }
   if (keycode == 0x17u || ((mods & 1) && (keycode == 'w' || keycode == 'W'))) { ed_tab_close(app, g_active_tab); return; }
   if (keycode == 0x01u || ((mods & 1) && (keycode == 'a' || keycode == 'A'))) { g_select_all = 1; ed_notice("Tudo selecionado"); return; }
   if (keycode == 0x04u || ((mods & 1) && (keycode == 'd' || keycode == 'D'))) { ed_run_action(app, 203); return; }
@@ -439,7 +453,7 @@ static void ed_click_canvas(struct text_editor_app *app, int32_t lx, int32_t ly)
 }
 
 static void text_editor_window_mouse(struct gui_window *win, int32_t x, int32_t y, uint8_t btns) {
-  if (!win || !win->user_data) return;
+  if (!win || !win->user_data || fm_picker_focus(win)) return;
   struct text_editor_app *app = (struct text_editor_app *)win->user_data;
   if (ed_save_dialog_is_open()) { (void)ed_save_dialog_handle_mouse(app, x, y, btns); compositor_invalidate(win->id); return; }
   if (!(btns & 0x01)) {
@@ -448,7 +462,7 @@ static void text_editor_window_mouse(struct gui_window *win, int32_t x, int32_t 
   }
   if (!ed_is_aguas()) {
     if (y >= 2 && y < 20 && x >= EDITOR_BTN_SAVE_X && x < EDITOR_BTN_SAVE_X + EDITOR_BTN_SAVE_W) text_editor_save(app);
-    else if (y >= 2 && y < 20 && x >= EDITOR_BTN_OPEN_X && x < EDITOR_BTN_OPEN_X + EDITOR_BTN_OPEN_W) file_manager_open();
+    else if (y >= 2 && y < 20 && x >= EDITOR_BTN_OPEN_X && x < EDITOR_BTN_OPEN_X + EDITOR_BTN_OPEN_W) ed_pick_file(app);
     return;
   }
   int idx = -1, hz = ed_hit_aguas(win->surface.width, x, y, &idx);
@@ -461,7 +475,7 @@ static void text_editor_window_mouse(struct gui_window *win, int32_t x, int32_t 
   if (hz == ED_HZ_MENU) { g_open_menu = (g_open_menu == idx) ? -1 : idx; return; }
   g_open_menu = -1;
   if (hz == ED_HZ_SAVE) text_editor_save(app);
-  else if (hz == ED_HZ_OPEN) file_manager_open();
+  else if (hz == ED_HZ_OPEN) ed_pick_file(app);
   else if (hz == ED_HZ_TAB_CLOSE) ed_tab_close(app, idx);
   else if (hz == ED_HZ_TAB) ed_tab_switch(app, idx);
   else if (hz == ED_HZ_NEW_TAB) ed_tab_new(app, NULL);
@@ -701,10 +715,11 @@ static void ed_paint_aguas(struct text_editor_app *app) {
       comp2_fill_rect_alpha(s, NULL, &dl, 0x00384E64u, 220u);
       comp2_fill_rect_alpha(s, NULL, &drs, 0x00384E64u, 220u);
     }
-    comp2_draw_icon(s, NULL, tr.x + 10, tr.y + 8, 14u, CAPY_ICON_FILE_TEXT, act ? 0x00D8E8F6u : 0x00889EB4u, 255u);
-    if (tmod) comp2_draw_circle_aa(s, NULL, tr.x + 28, tr.y + 15, 3, 0x00F4B860u, 255u);
-    int32_t tx = tr.x + (tmod ? 35 : 29);
-    uint32_t mw = tr.width > (uint32_t)(tx - tr.x + 26) ? tr.width - (uint32_t)(tx - tr.x + 26) : 24u;
+    int compact = tr.width < 96u;
+    if (!compact) comp2_draw_icon(s, NULL, tr.x + 10, tr.y + 8, 14u, CAPY_ICON_FILE_TEXT, act ? 0x00D8E8F6u : 0x00889EB4u, 255u);
+    if (tmod) comp2_draw_circle_aa(s, NULL, tr.x + (compact ? 8 : 28), tr.y + 15, 3, 0x00F4B860u, 255u);
+    int32_t tx = tr.x + (compact ? (tmod ? 14 : 6) : (tmod ? 35 : 29));
+    uint32_t mw = tr.width - (uint32_t)(tx - tr.x + 25);
     comp2_draw_text_ellipsized(s, NULL, tx, tr.y + 7, mw, CAPY_FONT_BODY, ed_basename(tpath),
                                act ? 0x00F2F7FCu : 0x009DB2C6u, 255u);
     if (chov) comp2_fill_rounded_rect(s, NULL, &cr, 6u, 0x0033495Eu, 255u);

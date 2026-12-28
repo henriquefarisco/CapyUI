@@ -1,8 +1,8 @@
 # CapyUI
 
-Version: 0.29.0-alpha
+Version: 0.29.1-alpha
 
-> **Nota sobre estágio alpha:** nenhum pacote de desktop, camada visual ou aplicativo atingiu versão `1.0` estável ainda — todos permanecem em **fase alpha**. A numeração de pacote passou da série histórica `2.x` (`v2.29.0`, preservada como tag imutável) para `0.29.0-alpha`, mantendo compatibilidade retroativa da ABI `capy-ui-widget v2.22` e `capy-ui-desktop-session v1`.
+> **Nota sobre estágio alpha:** nenhum pacote de desktop, camada visual ou aplicativo atingiu versão `1.0` estável ainda — todos permanecem em **fase alpha**. A numeração de pacote usa a série `0.x-alpha` (a tag histórica `v2.29.0` segue imutável), mantendo compatibilidade retroativa da ABI `capy-ui-widget v2.22` e `capy-ui-desktop-session v1`.
 
 ---
 
@@ -15,6 +15,8 @@ Version: 0.29.0-alpha
   - **Editor de Texto (`text_editor.c` + `text_editor_save_dialog.c`):** diálogo **Salvar como...** para arquivos sem diretório (`untitled.txt`), atalhos de pasta, validação e suporte a UTF-8 acentuado e `Ctrl+S`.
   - **Ícones da Área de Trabalho e renomeação:** ícones vetoriais arredondados de pasta/arquivo com rótulos `Noto Sans` legíveis, validação de nomes e `inline_prompt` adaptado ao tema.
   - **Teclado ABNT2 e acessibilidade:** decodificação CSI sem colisão com acentos (`á`, `é`, `ç`, `Ç`, `ã`, `ô`, `ê`), `Alt+Tab`, `Alt+F4`, `Ctrl+S` e navegação por teclado.
+  - **Troca de papel de parede (`settings_aguas.c`, `desktop_icons_context.c`, `file_manager_dnd.c`):** cartões `Igarapé`, `Vazante` e `Buriti`, botão **Escolher imagem...** para PNG/JPG/BMP do VFS e atalhos nos menus de contexto da Área de Trabalho e do Gerenciador de Arquivos.
+  - **Encerramento limpo de aplicativos (`desktop_runtime.c`):** colheita imediata de processos órfãos ao fechar janelas ring-3, garantindo ausência de persistência em Tarefas/Contêineres após ciclos repetidos de abertura e fechamento.
   - **Dock contínuo:** `DOCK_GAP=12` com ampliação suave ao percorrer os vãos.
 
 ## 🇺🇸 English

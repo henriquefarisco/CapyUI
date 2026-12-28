@@ -1,23 +1,6 @@
-/*
- * src/apps/file_manager.c
- *
- * Entry point and lifecycle for the file manager application. Afte
- * the 2026-05-15 refactor this file holds:
- *
- *   - the singleton app state and module-level globals
- *   - status helpers (fm_set_status/fm_set_vfs_status/fm_set_ok_status)
- *   - filesystem operation helpers (path math, move, delete, unique)
- *   - directory-load + navigation (load_path, navigate, back, up)
- *   - window lifecycle (open, open_at, cleanup, on_close)
- *   - window event dispatchers (paint/resize/mouse/scroll handlers)
- *   - the public `file_manager_handle_click` toolbar route
- *
- * Painting + drawing primitives live in `file_manager_view.c`.
- * Drag-and-drop + right-click context menu live in
- * `file_manager_dnd.c`. The split was driven by the 900-line layout
- * limit documented in `docs/architecture/source-layout.md`.
- */
 #include "apps/file_manager.h"
+#include "gui/desktop_icons.h"
+#include "../window/window_layout.h"
 #include "apps/text_editor.h"
 #include "apps/media_player.h"
 #include "media_path.h"
@@ -34,6 +17,7 @@
 #include "memory/kmem.h"
 
 #include "internal/file_manager_internal.h"
+#include "../file_interaction.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -49,7 +33,6 @@ static int g_fm_hist_len = 0;
 static int g_fm_hist_pos = -1;
 
 void file_manager_navigate_forward(struct file_manager_app *app);
-int file_manager_can_go_back(const struct file_manager_app *app);
 int file_manager_can_go_forward(void);
 
 /* ── forward decls for window callbacks defined below ────────────────── */
@@ -119,6 +102,11 @@ void fm_invalidate_row(struct file_manager_app *app, int row) {
   int32_t y;
   int32_t status_y;
   if (!app || !app->window || row < app->scroll_offset) return;
+  if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    struct gui_rect r;
+    if (fm_aguas_rect(app, row, &r)) compositor_invalidate_rect(app->window->id, &r);
+    return;
+  }
   if (!f) return;
   row_h = fm_row_height(f);
   if (row_h <= 0) return;
@@ -184,6 +172,12 @@ void fm_invalidate_selection_change(struct file_manager_app *app,
 void fm_open_entry(struct file_manager_app *app, int idx) {
   if (!app || idx < 0 || idx >= app->entry_count) return;
   struct fm_entry *e = &app->entries[idx];
+  if (kstrlen(app->current_path) + kstrlen(e->name) + 2 > FM_PATH_MAX) {
+    fm_set_status(app, APP_T("Caminho longo demais", "Path too long", "Ruta demasiado larga"),
+                  0x00BE4531);
+    compositor_invalidate(app->window->id);
+    return;
+  }
   if (e->mode & VFS_MODE_DIR) {
     /* Navigate into the directory */
     char path[FM_PATH_MAX];
@@ -193,6 +187,7 @@ void fm_open_entry(struct file_manager_app *app, int idx) {
     /* Open file in text_editor */
     char path[FM_PATH_MAX];
     fm_join_path(app->current_path, e->name, path, sizeof(path));
+    if (fm_picker_open(path)) return;
     if (media_path_is_audio(e->name)) {
       (void)media_player_open_path(path);
       fm_set_ok_status(app, APP_T("Arquivo aberto no reprodutor",
@@ -212,27 +207,17 @@ int fm_move_entry_to_dir(struct file_manager_app *app, int src_idx,
                          int dst_idx) {
   char src[FM_PATH_MAX];
   char dst_dir[FM_PATH_MAX];
-  char dst_path[FM_PATH_MAX];
   if (!app) return 0;
   if (src_idx < 0 || src_idx >= app->entry_count) return 0;
   if (dst_idx < 0 || dst_idx >= app->entry_count) return 0;
   if (src_idx == dst_idx) return 0;
   if (!(app->entries[dst_idx].mode & VFS_MODE_DIR)) return 0;
+  if (kstrlen(app->current_path) + kstrlen(app->entries[src_idx].name) + 2 > sizeof(src) ||
+      kstrlen(app->current_path) + kstrlen(app->entries[dst_idx].name) + 2 > sizeof(dst_dir)) return 0;
   fm_join_path(app->current_path, app->entries[src_idx].name, src, sizeof(src));
   fm_join_path(app->current_path, app->entries[dst_idx].name, dst_dir,
                sizeof(dst_dir));
-  fm_join_path(dst_dir, app->entries[src_idx].name, dst_path, sizeof(dst_path));
-  int rc = vfs_rename(src, dst_path);
-  if (rc != 0) {
-    fm_set_vfs_status(app,
-                      APP_T("Falha ao mover", "Move failed", "Error al mover"),
-                      rc);
-  } else {
-    fm_set_ok_status(app,
-                     APP_T("Movido", "Moved", "Movido"));
-  }
-  file_manager_load_path(app, app->current_path, 1);
-  return 1;
+  return fm_move_path_to_dir(app, src, dst_dir);
 }
 
 void file_manager_load_path(struct file_manager_app *app, const char *path,
@@ -241,6 +226,9 @@ void file_manager_load_path(struct file_manager_app *app, const char *path,
   char saved_status[96];
   uint32_t saved_color = 0;
   if (!app || !path) return;
+  if (app->drag_active) file_drag_end();
+  fm_reset_edit();
+  fm_picker_changed();
   if (preserve_status) {
     kstrcpy(saved_status, sizeof(saved_status), app->status_text);
     saved_color = app->status_color;
@@ -259,6 +247,7 @@ void file_manager_load_path(struct file_manager_app *app, const char *path,
   app->external_drag_over = -1;
   rc = vfs_listdir(path, fm_iter_cb, app);
   if (rc == 0 && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    fm_read_sizes(app);
     file_manager_aguas_prepare_thumbs(app);
   }
   if (rc != 0) {
@@ -335,9 +324,15 @@ int fm_move_path_to_dir(struct file_manager_app *app, const char *src_path,
   const char *name = fm_basename(src_path);
   int rc = 0;
   if (!app || !src_path || !src_path[0] || !dst_dir || !dst_dir[0]) return 0;
-  if (fm_path_inside_or_same(dst_dir, src_path)) return 0;
+  if (fm_path_inside_or_same(dst_dir, src_path) || !fm_path_is_allowed(dst_dir) ||
+      kstrlen(dst_dir) + kstrlen(name) + 2 > sizeof(dst_path)) return 0;
   fm_join_path(dst_dir, name, dst_path, sizeof(dst_path));
   if (fm_path_equal(src_path, dst_path)) return 0;
+  if (fm_path_exists(dst_path)) {
+    fm_set_status(app, APP_T("Nome já existe", "Name already exists", "Nombre en uso"), 0x00F38BA8u);
+    if (app->window) compositor_invalidate(app->window->id);
+    return 0;
+  }
   rc = vfs_rename(src_path, dst_path);
   if (rc != 0) {
     fm_set_vfs_status(app,
@@ -345,7 +340,10 @@ int fm_move_path_to_dir(struct file_manager_app *app, const char *src_path,
                             "Error al mover"), rc);
     return 0;
   }
+  file_activity_move(src_path, dst_path);
   fm_set_ok_status(app, APP_T("Movido", "Moved", "Movido"));
+  if (kstreq(fm_basename(dst_dir), "Desktop") ||
+      kstreq(fm_basename(app->current_path), "Desktop")) desktop_icons_refresh();
   /* Refresh the current directory if it is the destination or contains it. */
   if (fm_path_equal(app->current_path, dst_dir) ||
       fm_path_inside_or_same(app->current_path, dst_dir)) {
@@ -387,6 +385,7 @@ int fm_delete_path_now(struct file_manager_app *app, const char *path,
                                   "Error al borrar archivo"), rc);
     return 0;
   }
+  file_activity_move(path, NULL);
   fm_set_ok_status(app, APP_T("Apagado", "Deleted", "Borrado"));
   file_manager_load_path(app, app->current_path, 1);
   return 1;
@@ -435,8 +434,11 @@ int fm_drop_target_dir_at(struct file_manager_app *app, int32_t screen_x,
   lx = screen_x - app->window->frame.x;
   ly = screen_y - app->window->frame.y;
   if (lx < 0 || ly < FM_TOOLBAR_H + 4) return 0;
+  if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS &&
+      (lx < FM_SIDEBAR_W || ly >= (int32_t)app->window->surface.height - FM_AGUAS_STATUS_H)) return 0;
   int row = fm_row_at(app, lx, ly);
   if (row >= 0 && (app->entries[row].mode & VFS_MODE_DIR)) {
+    if (kstrlen(app->current_path) + kstrlen(app->entries[row].name) + 2 > out_len) return 0;
     fm_join_path(app->current_path, app->entries[row].name, out, out_len);
     if (out_row) *out_row = row;
     return 1;
@@ -500,6 +502,7 @@ int fm_unique_path(struct file_manager_app *app, const char *base,
       kbuf_append_u32(name, sizeof(name), attempt);
     }
     if (suffix) kbuf_append(name, sizeof(name), suffix);
+    if (kstrlen(app->current_path) + kstrlen(name) + 2 > out_len) return -1;
     fm_join_path(app->current_path, name, out, out_len);
     if (!fm_path_exists(out)) return 0;
     if (attempt >= 999) return -1;
@@ -520,6 +523,10 @@ const char *fm_initial_path(void) {
 /* ── window lifecycle ────────────────────────────────────────────────── */
 
 void file_manager_cleanup(void) {
+  if (g_fm.drag_active) file_drag_end();
+  fm_reset_edit();
+  fm_column_reset();
+  fm_picker_detach(NULL);
   g_fm.window = NULL;
   g_fm_open = 0;
   g_fm_hist_len = 0;
@@ -559,6 +566,7 @@ static void file_manager_window_resize(struct gui_window *win, uint32_t w,
   (void)h;
   if (!win || !win->user_data) return;
   file_manager_display_list_reset();
+  fm_reveal(win->user_data);
   file_manager_paint((struct file_manager_app *)win->user_data);
 }
 
@@ -575,6 +583,7 @@ static void file_manager_window_mouse(struct gui_window *win, int32_t x, int32_t
   int left_down = (buttons & 1) ? 1 : 0;
   if (!win || !win->user_data) return;
   app = (struct file_manager_app *)win->user_data;
+  if (fm_column_mouse(win, x, y, left_down)) return;
   /* Cancel any active drag if the user released the button outside of
    * a valid drop target — see file_manager_handle_mouse_up. */
   if (app->drag_active && !left_down) {
@@ -602,11 +611,13 @@ static void file_manager_window_scroll(struct gui_window *win, int32_t delta) {
   int old_offset;
   if (!win || !win->user_data) return;
   struct file_manager_app *app = (struct file_manager_app *)win->user_data;
+  if (!fm_finish_edit(app)) return;
+  int step = fm_columns(app);
   old_offset = app->scroll_offset;
   if (delta > 0 && app->scroll_offset > 0) {
-    app->scroll_offset--;
-  } else if (delta < 0 && app->scroll_offset < app->entry_count - 1) {
-    app->scroll_offset++;
+    app->scroll_offset -= step;
+  } else if (delta < 0 && app->scroll_offset + step < app->entry_count) {
+    app->scroll_offset += step;
   }
   if (app->scroll_offset >= app->entry_count)
     app->scroll_offset = (app->entry_count > 0) ? app->entry_count - 1 : 0;
@@ -640,7 +651,7 @@ static void fm_hist_push(const char *path) {
 }
 
 int file_manager_can_go_back(const struct file_manager_app *app) {
-  return (g_fm_hist_pos > 0) || (app && app->previous_path[0] != '\0');
+  return g_fm_hist_pos > 0 || (g_fm_hist_pos < 0 && app && app->previous_path[0]);
 }
 
 int file_manager_can_go_forward(void) {
@@ -663,6 +674,8 @@ void file_manager_navigate(struct file_manager_app *app, const char *path) {
   }
   fm_hist_push(path);
   file_manager_load_path(app, path, 0);
+  if (fm_path_equal(path, app->current_path) && fm_path_exists(path))
+    file_activity_note(path, FILE_OPENED);
 }
 
 void file_manager_navigate_back(struct file_manager_app *app) {
@@ -675,7 +688,7 @@ void file_manager_navigate_back(struct file_manager_app *app) {
     file_manager_load_path(app, g_fm_hist[g_fm_hist_pos], 0);
     return;
   }
-  if (!app->previous_path[0]) return;
+  if (!file_manager_can_go_back(app)) return;
   kstrcpy(current, FM_PATH_MAX, app->current_path);
   kstrcpy(target, FM_PATH_MAX, app->previous_path);
   file_manager_load_path(app, target, 0);
@@ -716,24 +729,38 @@ void file_manager_open(void) {
   const struct gui_theme_palette *theme = compositor_theme();
   uint8_t scale = compositor_ui_scale();
 
-  /* If already open, just focus the existing window */
   if (g_fm_open && g_fm.window) {
     compositor_show_window(g_fm.window->id);
     compositor_focus_window(g_fm.window->id);
     return;
   }
 
-  /* Clean up stale state */
   file_manager_cleanup();
   kmemzero(&g_fm, sizeof(g_fm));
 
+  int32_t x = 80, y = 76;
   uint32_t win_w = 500u + 120u * (scale - 1u);
   uint32_t win_h = 400u + 120u * (scale - 1u);
   if (comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
     if (win_w < 740u) win_w = 740u;
     if (win_h < 472u) win_h = 472u;
+    /* Leave room to grab all four corners on small desktops. */
+    uint32_t sw, sh;
+    compositor_screen_size(&sw, &sh);
+    uint32_t top = AGUAS_MENUBAR_H + compositor_window_title_height();
+    if (sw > 16u && win_w + (uint32_t)x + 8u > sw) {
+      if (win_w > sw - 16u) win_w = sw - 16u;
+      x = (int32_t)(sw - win_w) / 2;
+    }
+    if (sh > top + AGUAS_DOCK_SAFE_BOTTOM + 16u) {
+      uint32_t available = sh - AGUAS_DOCK_SAFE_BOTTOM - top;
+      if (win_h + 16u > available) {
+        win_h = available - 16u;
+        y = (int32_t)top + 8;
+      }
+    }
   }
-  g_fm.window = compositor_create_window("File Manager", 80, 76, win_w, win_h);
+  g_fm.window = compositor_create_window("File Manager", x, y, win_w, win_h);
   if (!g_fm.window) return;
   g_fm.window->app_plaque_id = CAPY_PLAQUE_FILES;
   g_fm.window->glass_style =
@@ -743,6 +770,8 @@ void file_manager_open(void) {
   g_fm.window->border_color = theme->window_border;
   g_fm.window->user_data = &g_fm;
   g_fm.window->on_paint = file_manager_window_paint;
+  g_fm.window->on_cursor_hint = fm_cursor;
+  g_fm.window->on_key = fm_key;
   g_fm.window->on_mouse = file_manager_window_mouse;
   g_fm.window->on_hover = file_manager_window_hover;
   g_fm.window->capture_mouse = 1;
@@ -753,6 +782,7 @@ void file_manager_open(void) {
   g_fm.window->on_context_menu = file_manager_window_context_menu;
   compositor_show_window(g_fm.window->id);
   compositor_focus_window(g_fm.window->id);
+  fm_view_load();
   g_fm_open = 1;
   file_manager_navigate(&g_fm, fm_initial_path());
 }
@@ -771,18 +801,18 @@ void file_manager_open_at(const char *path) {
   }
 }
 
-/* ── click router ────────────────────────────────────────────────────── */
-
 void file_manager_handle_click(struct file_manager_app *app, int32_t x, int32_t y) {
-  int rc = 0;
   int32_t toolbar_x = 0, button_w = 0, button_gap = 0;
   if (!app) return;
-  if (file_manager_aguas_handle_click(app, x, y) == 0) return;
+  if (!fm_finish_edit(app)) return;
+  int aguas = comp2_theme()->shell_mode == CAPY_SHELL_AGUAS;
+  if (aguas && fm_picker_click(x, y)) return;
+  if (aguas && file_manager_aguas_handle_click(app, x, y) == 0) return;
   if (app->window) {
     fm_toolbar_layout(app->window->surface.width, &toolbar_x,
                       &button_w, &button_gap);
   }
-  if (y >= FM_BUTTON_Y && y < FM_BUTTON_Y + FM_BUTTON_H && app->window) {
+  if (!aguas && y >= FM_BUTTON_Y && y < FM_BUTTON_Y + FM_BUTTON_H && app->window) {
     if (x >= toolbar_x && x < toolbar_x + button_w) {
       file_manager_navigate_back(app);
       return;
@@ -794,54 +824,12 @@ void file_manager_handle_click(struct file_manager_app *app, int32_t x, int32_t 
     }
     if (x >= toolbar_x + (button_w + button_gap) * 2 &&
         x < toolbar_x + button_w * 3 + button_gap * 2) {
-      char path[FM_PATH_MAX];
-      if (fm_unique_path(app, "new_file", ".txt", path, sizeof(path)) != 0) {
-        fm_set_status(app,
-                      APP_T("Criar arquivo: nomes esgotados",
-                            "Create file: name exhausted",
-                            "Crear archivo: nombres agotados"),
-                      0x00F38BA8);
-        fm_invalidate_status_bar(app);
-        return;
-      }
-      rc = vfs_create(path, VFS_MODE_FILE, NULL);
-      if (rc != 0) {
-        fm_set_vfs_status(app,
-                          APP_T("Falha ao criar arquivo",
-                                "Create file failed",
-                                "Error al crear archivo"), rc);
-      } else {
-        fm_set_ok_status(app,
-                         APP_T("Arquivo criado", "File created",
-                               "Archivo creado"));
-      }
-      file_manager_load_path(app, app->current_path, 1);
+      fm_create_item(app, 0);
       return;
     }
     if (x >= toolbar_x + (button_w + button_gap) * 3 &&
         x < toolbar_x + button_w * 4 + button_gap * 3) {
-      char path[FM_PATH_MAX];
-      if (fm_unique_path(app, "new_folder", NULL, path, sizeof(path)) != 0) {
-        fm_set_status(app,
-                      APP_T("Criar pasta: nomes esgotados",
-                            "Create dir: name exhausted",
-                            "Crear carpeta: nombres agotados"),
-                      0x00F38BA8);
-        fm_invalidate_status_bar(app);
-        return;
-      }
-      rc = vfs_create(path, VFS_MODE_DIR, NULL);
-      if (rc != 0) {
-        fm_set_vfs_status(app,
-                          APP_T("Falha ao criar pasta",
-                                "Create dir failed",
-                                "Error al crear carpeta"), rc);
-      } else {
-        fm_set_ok_status(app,
-                         APP_T("Pasta criada", "Directory created",
-                               "Carpeta creada"));
-      }
-      file_manager_load_path(app, app->current_path, 1);
+      fm_create_item(app, 1);
       return;
     }
     if (x >= toolbar_x + (button_w + button_gap) * 4 &&
@@ -857,8 +845,12 @@ void file_manager_handle_click(struct file_manager_app *app, int32_t x, int32_t 
       return;
     }
   }
-  if (y < FM_TOOLBAR_H + 4) return;
+  if (!aguas && y < FM_TOOLBAR_H + 4) return;
   int idx = fm_row_at(app, x, y);
+  if (aguas) {
+    if (idx < 0) app->selected = -1;
+    compositor_invalidate(app->window->id);
+  }
   if (idx >= 0) {
     int old_selected = app->selected;
     app->drag_active = 1;
@@ -869,6 +861,7 @@ void file_manager_handle_click(struct file_manager_app *app, int32_t x, int32_t 
     app->drag_start_x = app->window ? app->window->frame.x + x : x;
     app->drag_start_y = app->window ? app->window->frame.y + y : y;
     app->selected = idx;
+    fm_picker_select(idx);
     fm_invalidate_selection_change(app, old_selected, app->selected);
   }
 }

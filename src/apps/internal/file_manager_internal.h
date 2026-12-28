@@ -27,6 +27,24 @@
 #include "gui/compositor.h"
 
 /* Toolbar height in pixels — referenced from view + dnd. */
+#include "../../file_activity.h"
+#define FM_SIDEBAR_W 180
+#define FM_AGUAS_TOPBAR_H 54
+#define FM_LIST_Y (FM_AGUAS_TOPBAR_H + 36)
+extern int g_fm_grid_mode;
+void fm_read_sizes(struct file_manager_app *app);
+unsigned fm_name_width(unsigned width);
+void fm_draw_details(struct file_manager_app *app, struct gui_rect r,
+                     int i, const char *type);
+int fm_column_menu(struct file_manager_app *app, int x, int y);
+const char *fm_entry_type(const struct fm_entry *e);
+void fm_view_load(void);
+void fm_view_save(void);
+void fm_column_reset(void);
+int fm_column_mouse(struct gui_window *win, int x, int y, int down);
+enum comp_cursor_kind fm_cursor(struct gui_window *win, int32_t x, int32_t y);
+int fm_picker_height(void);
+#define FM_AGUAS_STATUS_H (26 + fm_picker_height())
 #define FM_PATHBAR_H 24
 #define FM_TOOLBAR_H 58
 #define FM_BUTTON_Y 30
@@ -69,6 +87,25 @@ void fm_toolbar_layout(uint32_t width, int32_t *out_x, int32_t *out_w,
 void fm_paint_button(struct gui_surface *s, const struct font *f, int32_t x,
                      int32_t y, int32_t w, const char *label, uint32_t bg,
                      uint32_t fg, uint32_t border);
+int fm_aguas_entry_at(struct file_manager_app *app, int32_t x, int32_t y);
+int fm_aguas_rect(struct file_manager_app *app, int idx, struct gui_rect *r);
+int fm_columns(struct file_manager_app *app);
+void fm_reveal(struct file_manager_app *app);
+void fm_create_item(struct file_manager_app *app, int folder);
+void fm_reset_edit(void);
+int fm_finish_edit(struct file_manager_app *app);
+void fm_key(struct gui_window *win, uint32_t key, uint8_t mods);
+void fm_paint_interaction(struct file_manager_app *app);
+enum fm_pick_mode { FM_BROWSE, FM_OPEN, FM_SAVE, FM_AUDIO };
+void fm_pick_audio(struct gui_window *owner);
+void fm_picker_start(struct gui_window *owner, enum fm_pick_mode mode,
+                     const char *dir, const char *name, int (*accept)(const char *));
+int fm_picker_focus(struct gui_window *owner);
+void fm_picker_detach(struct gui_window *owner);
+int fm_picker_click(int x, int y);
+void fm_picker_changed(void);
+void fm_picker_select(int index);
+int fm_picker_open(const char *path);
 int fm_row_at(struct file_manager_app *app, int32_t x, int32_t y);
 #if defined(CAPYOS_HAVE_CAPYUI_WIDGET)
 int file_manager_render_display_list(struct file_manager_app *app);
@@ -114,6 +151,7 @@ int file_manager_aguas_handle_click(struct file_manager_app *app, int32_t x,
 void file_manager_aguas_handle_hover(struct file_manager_app *app, int32_t x,
                                      int32_t y);
 void file_manager_aguas_prepare_thumbs(struct file_manager_app *app);
+int file_manager_can_go_back(const struct file_manager_app *app);
 void file_manager_navigate_back(struct file_manager_app *app);
 void file_manager_navigate_up(struct file_manager_app *app);
 void file_manager_cleanup(void);

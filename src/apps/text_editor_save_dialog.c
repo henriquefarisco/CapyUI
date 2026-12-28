@@ -1,4 +1,5 @@
 #include "internal/text_editor_save_dialog.h"
+#include "internal/file_manager_internal.h"
 
 #include "auth/session.h"
 #include "auth/user.h"
@@ -220,24 +221,42 @@ static void sd_chip_rect(const struct gui_rect *card, int idx,
 }
 
 int ed_save_dialog_write_file(struct text_editor_app *app, const char *path) {
-  struct vfs_metadata meta = {0, 0, 0x1FF};
+  const struct user_record *user = session_user(session_active());
+  struct vfs_stat st;
+  uint64_t length = 0;
   struct file *f;
   if (!app || !path || path[0] != '/') return -1;
-  (void)vfs_create(path, VFS_MODE_FILE, &meta);
-  f = vfs_open(path, 0x2);
+  if (vfs_stat_path(path, &st) != 0) {
+    if (!user) return -1;
+    struct vfs_metadata meta = {user->uid, user->gid, 0600};
+    if (vfs_create(path, VFS_MODE_FILE, &meta)) return -1;
+    st.size = 0;
+  } else if (!(st.mode & VFS_MODE_FILE)) return -1;
+  f = vfs_open(path, VFS_OPEN_WRITE);
   if (!f) return -1;
   for (int i = 0; i < app->line_count; ++i) {
     size_t ll = kstrlen(app->lines[i]);
-    if (ll > 0u && vfs_write(f, app->lines[i], ll) < 0) {
+    length += ll + 1u;
+    if (ll > 0u && vfs_write(f, app->lines[i], ll) != (long)ll) {
       vfs_close(f);
       return -1;
     }
-    if (vfs_write(f, "\n", 1u) < 0) {
+    if (vfs_write(f, "\n", 1u) != 1) {
       vfs_close(f);
       return -1;
     }
   }
   vfs_close(f);
+  return length < st.size ? vfs_truncate(path, length) : 0;
+}
+
+static struct text_editor_app *save_owner;
+static int save_pick(const char *path) {
+  const struct user_record *user = session_user(session_active());
+  if (!user || !fm_path_inside_or_same(path, user->home) ||
+      ed_save_dialog_write_file(save_owner, path)) return -1;
+  if (g_sd.on_done) g_sd.on_done(save_owner, path);
+  desktop_icons_refresh();
   return 0;
 }
 
@@ -247,6 +266,19 @@ int ed_save_dialog_is_open(void) {
 
 void ed_save_dialog_open(struct text_editor_app *app, ed_save_done_fn on_done) {
   kmemzero(&g_sd, sizeof(g_sd));
+  if (app && comp2_theme()->shell_mode == CAPY_SHELL_AGUAS) {
+    char dir[FM_PATH_MAX];
+    kstrcpy(dir, sizeof(dir), fm_initial_path());
+    if (ed_path_has_directory(app->path)) {
+      kstrcpy(dir, sizeof(dir), app->path);
+      size_t n = (size_t)(sd_basename(app->path) - app->path);
+      if (n) dir[n - 1] = 0;
+    }
+    save_owner = app;
+    g_sd.on_done = on_done;
+    fm_picker_start(app->window, FM_SAVE, dir, sd_basename(app->path), save_pick);
+    return;
+  }
   g_sd.open = 1;
   g_sd.focus_field = SD_FIELD_NAME;
   g_sd.hover_chip = -1;

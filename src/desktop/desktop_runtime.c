@@ -16,6 +16,7 @@
 #include "arch/x86_64/platform_timer.h"
 #include "arch/x86_64/timebase.h"
 #include "kernel/container.h"
+#include "kernel/process.h"
 #include "kernel/scheduler.h"
 #include "kernel/task.h"
 #include "apps/task_manager.h"
@@ -585,6 +586,7 @@ int desktop_runtime_start(struct shell_context *ctx) {
     if (g_desktop_smoke_diag_iter_count < 2u) klog(KLOG_INFO, "[audio-ui] before background");
 #endif
     x64_kernel_runtime_poll_background();
+    (void)process_reap_orphans();
 #ifdef CAPYOS_DESKTOP_LOAD_SMOKE
     scheduler_work_smoke_desktop_phase(DESKTOP_LOAD_BACKGROUND);
 #endif
@@ -615,6 +617,15 @@ int desktop_runtime_start(struct shell_context *ctx) {
             case 4u: desktop_handle_input(&g_desktop, KEY_END, 0); break;
             case 5u: desktop_handle_input(&g_desktop, KEY_PGUP, 0); break;
             case 6u: desktop_handle_input(&g_desktop, KEY_PGDN, 0); break;
+            case 11u: case 12u: case 13u: case 14u: case 15u:
+              desktop_handle_input(&g_desktop, KEY_F1 + csi_param - 11u, 0);
+              break;
+            case 17u: case 18u: case 19u: case 20u: case 21u:
+              desktop_handle_input(&g_desktop, KEY_F6 + csi_param - 17u, 0);
+              break;
+            case 23u: case 24u:
+              desktop_handle_input(&g_desktop, KEY_F11 + csi_param - 23u, 0);
+              break;
             case 90u: desktop_handle_input(&g_desktop, KEY_SUPER, 0); break;
             case 91u:
               fbcon_print("[desktop] CTRL+ALT+F1 fallback requested\n");

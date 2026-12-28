@@ -651,7 +651,7 @@ int aguas_dock_context_handle_mouse_down(int32_t x, int32_t y) {
       } else if (i == 5) {
         aguas_dock_reset_default_pins();
       } else if (i == 6 && win) {
-        compositor_destroy_window(win->id);
+        desktop_close_window(g_aguas.ds, win);
       }
       return 1;
     }
